@@ -107,7 +107,8 @@ The client uses these environment variables:
 | `PINCHFLAT_URL` | Pinchflat base URL, default `http://127.0.0.1:8945` |
 | `PINCHFLAT_USERNAME` / `PINCHFLAT_PASSWORD` | Basic Auth credentials |
 | `PINCHFLAT_MEDIA_PROFILE_ID` | Profile used when creating sources |
-| `PINCHFLAT_MEDIA_ROOT` | Default host media root for `reconcile --media-root` |
+| `TRUENAS_MEDIA_ROOT` | Default TrueNAS host media root for `reconcile`; canonical name used by Compose |
+| `PINCHFLAT_MEDIA_ROOT` | Backward-compatible default host media root for `reconcile` |
 
 The API surface is intentionally narrow: create a source with `POST /sources`, read media with `GET /api/media`, inspect one item with `GET /api/media/:id`, and force a retry with `POST /api/media/:id/actions/download`. Pinchflat remains the owner of download status and file paths. The manifest remains the owner of corpus membership, transcript provenance, checksums, and retention decisions.
 
