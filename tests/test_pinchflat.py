@@ -1,6 +1,9 @@
 import base64
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -16,6 +19,7 @@ URL_A = "https://example.test/watch?v=alpha"
 URL_B = "https://example.test/watch?v=beta"
 USERNAME = "operator"
 PASSWORD = "test-password"
+ROOT = Path(__file__).parents[1]
 
 
 class _Recorder(BaseHTTPRequestHandler):
@@ -107,6 +111,40 @@ class ClientTests(FakePinchflat):
             {"source": {"original_url": URL_A, "media_profile_id": 3, "download_media": True}},
         )
 
+    def test_cli_reconcile_uses_truenas_media_root_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / "Shows/alpha.mp4"
+            artifact.parent.mkdir()
+            artifact.write_bytes(b"x" * 1024)
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps({"source_url": "https://example.test/playlist", "videos": [{"id": "alpha", "title": "Alpha", "url": URL_A}]}))
+            output_path = root / "reconciled.json"
+            self.server.responder = lambda request: (200, {"data": [downloaded_media()]})
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "PINCHFLAT_URL": self.base_url,
+                    "PINCHFLAT_USERNAME": USERNAME,
+                    "PINCHFLAT_PASSWORD": PASSWORD,
+                    "TRUENAS_MEDIA_ROOT": str(root),
+                }
+            )
+            environment.pop("PINCHFLAT_MEDIA_ROOT", None)
+
+            result = subprocess.run(
+                [sys.executable, "-m", "media_distill", "reconcile", str(manifest_path), "--output", str(output_path)],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("reconciled:", result.stdout)
+            self.assertTrue(output_path.exists())
+
     def test_retry_uses_force_download_action(self):
         self.server.responder = lambda request: (202, {"message": "Download job created"})
 
@@ -189,6 +227,13 @@ class ReconcileTests(unittest.TestCase):
 
         self.assertEqual(result["videos"][0]["queue_status"], PENDING)
         self.assertNotIn("artifact_completed_at", result["videos"][0])
+
+    def test_unseen_manifest_record_is_unverified_without_deletion(self):
+        result = reconcile(self.manifest(artifact_path="Shows/alpha.mp4"), [], self.root)
+
+        record = result["videos"][0]
+        self.assertTrue(record["unverified"])
+        self.assertEqual(record["artifact_path"], "Shows/alpha.mp4")
 
     def test_reconciliation_is_idempotent(self):
         items = [self.media()]

@@ -54,6 +54,11 @@ class ParseSubtitlesTests(unittest.TestCase):
             },
         )
 
+    def test_webvtt_accepts_minute_only_timestamps(self) -> None:
+        text = "WEBVTT\n\n01:02.000 --> 01:05.500\nShort clip\n"
+
+        self.assertEqual(parse_subtitles(text), {"segments": [{"start": "01:02", "text": "Short clip"}]})
+
     def test_inline_markup_stripped_and_whitespace_collapsed(self) -> None:
         text: str = (
             "WEBVTT\n\n"
