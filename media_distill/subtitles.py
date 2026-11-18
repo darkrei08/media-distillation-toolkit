@@ -4,10 +4,8 @@ import re
 
 
 _TIMING_RE = re.compile(
-    r"(\d{1,2}:\d{2}:\d{2})[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}"
+    r"((?:\d{1,2}:)?\d{2}:\d{2})[.,]\d{3}\s*-->\s*(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}"
 )
-# NOTE: MM:SS.mmm without an hour field is legal WebVTT and is rejected here;
-# add it when a non-YouTube source needs it.
 _TAG_RE = re.compile(r"<[^>]+>")
 _HEADER_LINE_RE = re.compile(
     r"^(WEBVTT|Kind:|Language:|X-TIMESTAMP-MAP|NOTE)( |$)", re.IGNORECASE

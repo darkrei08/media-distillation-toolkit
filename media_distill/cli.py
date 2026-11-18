@@ -52,7 +52,11 @@ def main(argv: list[str] | None = None) -> int:
 
     reconcile_parser = subparsers.add_parser("reconcile", help="apply Pinchflat state to a manifest and verify the media root")
     reconcile_parser.add_argument("manifest", type=Path)
-    reconcile_parser.add_argument("--media-root", type=Path, default=os.environ.get("PINCHFLAT_MEDIA_ROOT"))
+    reconcile_parser.add_argument(
+        "--media-root",
+        type=Path,
+        default=os.environ.get("TRUENAS_MEDIA_ROOT") or os.environ.get("PINCHFLAT_MEDIA_ROOT"),
+    )
     reconcile_parser.add_argument("--output", type=Path)
 
     args = parser.parse_args(argv)
@@ -84,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(f"invalid: {error}", err=True)
                 return 1
             if args.media_root is None:
-                raise ValueError("--media-root or PINCHFLAT_MEDIA_ROOT is required")
+                raise ValueError("--media-root, TRUENAS_MEDIA_ROOT, or PINCHFLAT_MEDIA_ROOT is required")
             client = PinchflatClient()
             result = reconcile(manifest, client.list_media(), args.media_root)
             output = args.output or args.manifest
