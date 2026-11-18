@@ -12,11 +12,11 @@ def _valid_url(value: object) -> bool:
 
 
 def _optional_record_errors(prefix: str, video: Mapping) -> list[str]:
-    """Validate the additive YTPTube and freshness fields, when present."""
+    """Validate the additive Pinchflat and freshness fields, when present."""
     errors: list[str] = []
     for key in (
         "origin",
-        "queue_item_id",
+        "pinchflat_media_id",
         "queue_status",
         "queue_error",
         "artifact_path",
@@ -26,12 +26,18 @@ def _optional_record_errors(prefix: str, video: Mapping) -> list[str]:
             errors.append(f"{prefix}.{key} must be a string")
     if isinstance(video.get("origin"), str) and video["origin"] not in {"declared", "adopted"}:
         errors.append(f"{prefix}.origin must be 'declared' or 'adopted'")
-    for key in ("queue_attempts", "artifact_bytes"):
+    for key in ("artifact_bytes",):
         if key not in video:
             continue
         value = video[key]
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             errors.append(f"{prefix}.{key} must be a non-negative integer")
+    if "platform_subtitles" in video and not isinstance(video["platform_subtitles"], bool):
+        errors.append(f"{prefix}.platform_subtitles must be a boolean")
+    if "subtitle_paths" in video:
+        paths = video["subtitle_paths"]
+        if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+            errors.append(f"{prefix}.subtitle_paths must be an array of strings")
     for key in ("stale", "unverified"):
         if key in video and not isinstance(video[key], bool):
             errors.append(f"{prefix}.{key} must be a boolean")

@@ -2,14 +2,15 @@
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from .manifest import validate_manifest
+from .pinchflat import PinchflatClient, PinchflatError
 from .reconcile import reconcile
 from .subtitles import parse_subtitles
 from .transcript import render_transcript
-from .ytptube import HISTORY, QUEUE, YTPTubeClient, YTPTubeError
 
 
 def _read_json(path: Path) -> object:
@@ -39,15 +40,19 @@ def main(argv: list[str] | None = None) -> int:
     render_parser.add_argument("transcript", type=Path)
     render_parser.add_argument("--output", required=True, type=Path)
 
-    enqueue_parser = subparsers.add_parser("enqueue", help="enqueue URLs in YTPTube")
+    enqueue_parser = subparsers.add_parser("enqueue", help="add channel, playlist, or video sources to Pinchflat")
     enqueue_parser.add_argument("urls", nargs="+", metavar="URL")
+
+    retry_parser = subparsers.add_parser("retry", help="retry a failed Pinchflat media item")
+    retry_parser.add_argument("media_id", metavar="MEDIA_ID")
 
     subtitles_parser = subparsers.add_parser("subtitles", help="convert subtitles to transcript JSON")
     subtitles_parser.add_argument("input", type=Path)
     subtitles_parser.add_argument("--output", required=True, type=Path)
 
-    reconcile_parser = subparsers.add_parser("reconcile", help="apply YTPTube queue state to a manifest")
+    reconcile_parser = subparsers.add_parser("reconcile", help="apply Pinchflat state to a manifest and verify the media root")
     reconcile_parser.add_argument("manifest", type=Path)
+    reconcile_parser.add_argument("--media-root", type=Path, default=os.environ.get("PINCHFLAT_MEDIA_ROOT"))
     reconcile_parser.add_argument("--output", type=Path)
 
     args = parser.parse_args(argv)
@@ -60,7 +65,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "enqueue":
-            _emit(f"enqueued: {YTPTubeClient().submit(args.urls)}")
+            _emit(f"sources created: {PinchflatClient().submit(args.urls)}")
+            return 0
+
+        if args.command == "retry":
+            response = PinchflatClient().retry(args.media_id)
+            _emit(response.get("message", f"retry queued: {args.media_id}"))
             return 0
 
         if args.command == "reconcile":
@@ -73,10 +83,10 @@ def main(argv: list[str] | None = None) -> int:
                 for error in errors:
                     _emit(f"invalid: {error}", err=True)
                 return 1
-            client = YTPTubeClient()
-            # Both stores: an item in flight is neither a completion nor an absence.
-            items = client.list_items(QUEUE) + client.list_items(HISTORY)
-            result = reconcile(manifest, items)
+            if args.media_root is None:
+                raise ValueError("--media-root or PINCHFLAT_MEDIA_ROOT is required")
+            client = PinchflatClient()
+            result = reconcile(manifest, client.list_media(), args.media_root)
             output = args.output or args.manifest
             _write_manifest(result, output)
             _emit(f"reconciled: {output}")
@@ -95,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(render_transcript(data), encoding="utf-8")
         _emit(f"rendered: {args.output}")
         return 0
-    except (OSError, ValueError, YTPTubeError) as error:
+    except (OSError, ValueError, PinchflatError) as error:
         _emit(f"error: {error}", err=True)
         return 1
 

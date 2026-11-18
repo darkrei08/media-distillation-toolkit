@@ -1,23 +1,21 @@
 services:
-  ytptube:
-    # Exact release plus digest: never latest, so an upstream change cannot alter a run.
-    image: ghcr.io/arabcoders/ytptube:v2.7.6@sha256:a5b648c6c20d877cf90715415b1b31565dda9399020d80f186000fdd76474f86
+  pinchflat-ngx:
+    # Pinchflat-NGX release 2026.11.2, pinned by the multi-platform image index digest.
+    image: ghcr.io/thebadfella/pinchflat-ngx:2026.11.2@sha256:21ddc10736bd96408f3b64d864faea29dbaf3e8a71e43478c8afdd57292e67df
     restart: unless-stopped
     ports:
-      # Loopback only: the toolkit and this host's browser reach it, nothing else.
-      - "127.0.0.1:${YTPTUBE_PORT:-8010}:8081"
+      # Loopback only: expose the authenticated UI/API to this host, not the LAN.
+      - "127.0.0.1:${PINCHFLAT_PORT:-8945}:8945"
     environment:
-      YTP_CONFIG_PATH: /config
-      YTP_DOWNLOAD_PATH: /downloads/files
-      # Temp shares the downloads filesystem so the final rename stays atomic.
-      YTP_TEMP_PATH: /downloads/tmp
-      YTP_PORT: "8081"
-      # Authentication stays enabled; the account is bootstrapped from the environment.
-      YTP_AUTH_USERNAME: ${YTPTUBE_USERNAME:?set YTPTUBE_USERNAME}
-      YTP_AUTH_PASSWORD: ${YTPTUBE_PASSWORD:?set YTPTUBE_PASSWORD}
       TZ: ${TZ:-Europe/Rome}
+      BASIC_AUTH_USERNAME: ${PINCHFLAT_USERNAME:?set PINCHFLAT_USERNAME}
+      BASIC_AUTH_PASSWORD: ${PINCHFLAT_PASSWORD:?set PINCHFLAT_PASSWORD}
+      # Complete downloads locally, then atomically transfer them to the NAS mount.
+      DOWNLOAD_STAGING_PATH: /staging
     volumes:
-      # Disposable configuration and queue database; deleting it never touches the corpus.
-      - ../data/ytptube:/config
-      # Acquired artifacts, part of the operator's data.
-      - ../data/downloads:/downloads
+      # Pinchflat configuration and SQLite state are disposable control-plane data.
+      - ${PINCHFLAT_CONFIG_DIR:?set PINCHFLAT_CONFIG_DIR}:/config
+      # The media corpus stays on the operator-provided TrueNAS/ZFS filesystem mount.
+      - ${TRUENAS_MEDIA_ROOT:?set TRUENAS_MEDIA_ROOT}:/downloads
+      # Staging must be a separate local filesystem from the NAS media root.
+      - ${PINCHFLAT_STAGING_DIR:?set PINCHFLAT_STAGING_DIR}:/staging
