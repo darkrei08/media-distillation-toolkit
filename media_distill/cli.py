@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from .asr import ASRError, transcribe_audio
 from .manifest import validate_manifest
 from .pinchflat import PinchflatClient, PinchflatError
 from .reconcile import reconcile
@@ -59,6 +60,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     reconcile_parser.add_argument("--output", type=Path)
 
+    transcribe_parser = subparsers.add_parser("transcribe", help="run an external local ASR adapter")
+    transcribe_parser.add_argument("audio", type=Path)
+    transcribe_parser.add_argument("--output", required=True, type=Path)
+    transcribe_parser.add_argument(
+        "--adapter-command",
+        required=True,
+        nargs="+",
+        metavar="COMMAND",
+        help="adapter command; it receives --input PATH --output PATH",
+    )
+
     args = parser.parse_args(argv)
     try:
         if args.command == "subtitles":
@@ -75,6 +87,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "retry":
             response = PinchflatClient().retry(args.media_id)
             _emit(response.get("message", f"retry queued: {args.media_id}"))
+            return 0
+
+        if args.command == "transcribe":
+            transcript = transcribe_audio(args.audio, args.output, args.adapter_command)
+            _emit(f"transcribed: {args.output} and {len(transcript['segments'])} segments")
             return 0
 
         if args.command == "reconcile":
@@ -109,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(render_transcript(data), encoding="utf-8")
         _emit(f"rendered: {args.output}")
         return 0
-    except (OSError, ValueError, PinchflatError) as error:
+    except (ASRError, OSError, ValueError, PinchflatError) as error:
         _emit(f"error: {error}", err=True)
         return 1
 

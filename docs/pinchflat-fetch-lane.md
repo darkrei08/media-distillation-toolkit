@@ -70,7 +70,7 @@ The pass is idempotent. A second run with the same Pinchflat response and unchan
 
 Platform subtitles are the preferred transcript input. Pinchflat records their paths, and the reconciliation result records `platform_subtitles` and `subtitle_paths`. The `subtitles` command converts those files into transcript JSON.
 
-When subtitles are absent, local ASR is the next route. The toolkit does not install, select, or call an ASR model. Remote models are optional and must be selected explicitly outside this package. See [`asr-backends.md`](asr-backends.md) for the current comparison and [`quickstart-asr.md`](quickstart-asr.md) for isolated local recipes.
+When subtitles are absent, local ASR is the next route. Invoke `micio-distill transcribe` with an explicit external adapter command; the standard-library host validates and atomically publishes only a successful transcript. It does not install, select, or call an ASR model, and it never changes Pinchflat or manifest state. Remote models are optional and must be selected explicitly outside this package. See [`asr-backends.md`](asr-backends.md) for the current comparison and [`quickstart-asr.md`](quickstart-asr.md) for the faster-whisper adapter contract.
 
 ## Security and operations
 

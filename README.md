@@ -125,7 +125,17 @@ micio-distill subtitles "$TRUENAS_MEDIA_ROOT/Shows/video.it.vtt" --output artifa
 micio-distill render artifacts/video.json --output artifacts/video.md
 ```
 
-If platform subtitles are absent, use an explicitly configured local ASR environment. The toolkit never silently falls back to a remote model. See [`docs/quickstart-asr.md`](docs/quickstart-asr.md) and [`docs/asr-backends.md`](docs/asr-backends.md).
+If platform subtitles are absent, run the optional external local-ASR adapter explicitly. This example uses the repository's faster-whisper adapter in a separate runtime environment:
+
+```sh
+micio-distill transcribe audio/video-id-16k-mono.wav \
+  --output artifacts/video-id.json \
+  --adapter-command .venv-faster-whisper/bin/python \
+  scripts/faster_whisper_adapter.py --model large-v3 --language it
+micio-distill render artifacts/video-id.json --output artifacts/video-id.md
+```
+
+The adapter command receives `--input PATH --output PATH` and must write a JSON object with timestamped `segments` (`start`, `text`, and optional `end`, `speaker`, or `language`). The host validates the result and replaces the output atomically; failed, missing, or malformed adapter runs leave an existing output unchanged. It never calls Pinchflat or changes manifest record states, so platform subtitles remain the first route and Pinchflat remains the acquisition owner. The toolkit never silently falls back to a remote model. See [`docs/quickstart-asr.md`](docs/quickstart-asr.md) and [`docs/asr-backends.md`](docs/asr-backends.md).
 
 ## Development
 
