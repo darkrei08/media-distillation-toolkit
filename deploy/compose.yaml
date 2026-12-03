@@ -3,6 +3,9 @@ services:
     # Exact release plus digest: never latest, so an upstream change cannot alter a run.
     image: ghcr.io/arabcoders/ytptube:v2.7.6@sha256:a5b648c6c20d877cf90715415b1b31565dda9399020d80f186000fdd76474f86
     restart: unless-stopped
+    # The data directories are owned by root, and the image user 1000 cannot write them;
+    # the entrypoint refuses to start on that. This is how the container already ran.
+    user: "0:0"
     ports:
       # Loopback only: the toolkit and this host's browser reach it, nothing else.
       - "127.0.0.1:${YTPTUBE_PORT:-8010}:8081"
