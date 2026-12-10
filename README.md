@@ -2,6 +2,12 @@
 
 A dependency-free Python 3.11+ foundation for validating source manifests and turning already-available transcript JSON into deterministic Markdown. It does not download media or call AI providers.
 
+## Architecture
+
+![Architecture of the media distillation toolkit: the operator runs the CLI entrypoint, the argument parser dispatches to the JSON loader, which feeds either the manifest validator or the transcript renderer, and the renderer writes Markdown to an output file](docs/archify/media-distillation-toolkit.svg)
+
+The whole runtime is one CLI with two commands. `validate` reads a manifest JSON, checks it with `validate_manifest()` and reports errors or exit code 0; `render` reads transcript JSON, turns it into Markdown with `render_transcript()` and writes it to `--output`. Both helpers are pure standard-library functions, so the package needs no third-party dependency.
+
 ## Prerequisites
 
 - Python 3.11 or newer.
