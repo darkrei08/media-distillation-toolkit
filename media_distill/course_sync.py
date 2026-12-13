@@ -323,22 +323,43 @@ def fetch_entries(playlist_url: str) -> list[dict]:
     return entries
 
 
-def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
-    dest_dir.mkdir(parents=True, exist_ok=True)
+# GitHub Actions egress IPs are often bot-walled by YouTube; retrying with
+# alternate player clients is the standard yt-dlp CI workaround.
+_YT_CLIENT_ATTEMPTS = (
+    [],
+    ["--extractor-args", "youtube:player_client=android"],
+    ["--extractor-args", "youtube:player_client=web"],
+)
+
+
+def _yt_dlp(args: list[str], timeout: int) -> subprocess.CompletedProcess | None:
     try:
-        proc = subprocess.run(
-            ["yt-dlp", "--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json",
-             "--sub-langs", "it.*|en.*", "--sub-format", "srt", "-o", str(dest_dir / "%(id)s.%(ext)s"), entry["url"]],
-            capture_output=True, text=True, timeout=600, check=False,
-        )
+        return subprocess.run(["yt-dlp", *args], capture_output=True, text=True, timeout=timeout, check=False)
     except OSError:
         return None
-    if proc.returncode != 0:
-        return None
-    candidates = sorted(dest_dir.glob(f"{entry['id']}.*.srt")) + [dest_dir / f"{entry['id']}.srt"]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+
+
+def _warn_yt_dlp(entry_id: str, what: str, proc: subprocess.CompletedProcess) -> None:
+    detail = (proc.stderr or "").strip()
+    last = detail.splitlines()[-1][:200] if detail else f"exit {proc.returncode}"
+    print(f"warn: yt-dlp {what} failed for {entry_id}: {last}", file=sys.stderr)
+
+
+def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    base = ["--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json",
+            "--sub-langs", "it.*|en.*", "--sub-format", "srt", "-o", str(dest_dir / "%(id)s.%(ext)s")]
+    for extra in _YT_CLIENT_ATTEMPTS:
+        proc = _yt_dlp([*base, *extra, entry["url"]], timeout=600)
+        if proc is None:
+            continue
+        if proc.returncode == 0:
+            candidates = sorted(dest_dir.glob(f"{entry['id']}.*.srt")) + [dest_dir / f"{entry['id']}.srt"]
+            for candidate in candidates:
+                if candidate.is_file():
+                    return candidate
+        else:
+            _warn_yt_dlp(entry["id"], "subtitles", proc)
     return None
 
 
@@ -364,19 +385,18 @@ def _transcribe_audio(audio_path: Path, srt_path: Path) -> None:
 
 def fetch_audio(entry: dict, dest_dir: Path) -> Path | None:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        proc = subprocess.run(
-            ["yt-dlp", "-x", "--audio-format", "m4a", "-o", str(dest_dir / "%(id)s.%(ext)s"), entry["url"]],
-            capture_output=True, text=True, timeout=1800, check=False,
-        )
-    except OSError:
-        return None
-    if proc.returncode != 0:
-        return None
-    for ext in ("m4a", "mp3", "opus", "webm", "ogg"):
-        candidate = dest_dir / f"{entry['id']}.{ext}"
-        if candidate.is_file():
-            return candidate
+    base = ["-x", "--audio-format", "m4a", "-o", str(dest_dir / "%(id)s.%(ext)s")]
+    for extra in _YT_CLIENT_ATTEMPTS:
+        proc = _yt_dlp([*base, *extra, entry["url"]], timeout=1800)
+        if proc is None:
+            continue
+        if proc.returncode == 0:
+            for ext in ("m4a", "mp3", "opus", "webm", "ogg"):
+                candidate = dest_dir / f"{entry['id']}.{ext}"
+                if candidate.is_file():
+                    return candidate
+        else:
+            _warn_yt_dlp(entry["id"], "audio", proc)
     return None
 
 
