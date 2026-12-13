@@ -594,8 +594,13 @@ def _srt_ts(seconds: float) -> str:
 def _segments_to_srt(segments: list[dict]) -> str:
     lines: list[str] = []
     for i, seg in enumerate(segments, 1):
-        start = float(seg["start"])
-        end = float(seg.get("end", segments[i]["start"] if i < len(segments) else start + 1.0))
+        start = seg["start_ms"] / 1000 if isinstance(seg.get("start_ms"), int) else float(seg["start"])
+        if isinstance(seg.get("end_ms"), int):
+            end = seg["end_ms"] / 1000
+        elif i < len(segments):
+            end = float(segments[i].get("start_ms", 0) / 1000) if isinstance(segments[i].get("start_ms"), int) else float(segments[i]["start"])
+        else:
+            end = float(seg.get("end", start + 1.0))
         lines.append(f"{i}\n{_srt_ts(start)} --> {_srt_ts(end)}\n{seg['text'].strip()}\n")
     return "\n".join(lines)
 

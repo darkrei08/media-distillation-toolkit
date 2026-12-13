@@ -12,6 +12,12 @@ license = { file = "LICENSE" }
 authors = [{ name = "Project contributors" }]
 dependencies = []
 
+[project.optional-dependencies]
+# Optional local ASR: pip install "media-distillation-toolkit[asr]".
+# av is pinned: faster-whisper 1.2.x calls av.open(metadata_errors=...),
+# removed in PyAV>=17 (measured 2026-12-13, see docs/upstream-ledger.md).
+asr = ["faster-whisper>=1.0,<2", "av==16.0.1", "ctranslate2>=4,<5"]
+
 [project.scripts]
 media-distill = "media_distill.cli:main"
 micio-distill = "media_distill.cli:main"

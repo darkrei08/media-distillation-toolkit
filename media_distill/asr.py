@@ -46,13 +46,33 @@ def validate_transcript(payload: object) -> dict[str, object]:
         text = raw_segment.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ASRError(f"adapter output segments[{index}].text must be a non-empty string")
-        start = _timestamp(raw_segment.get("start"), "start", index)
-        segment: dict[str, object] = {"start": start, "text": text}
-        if "end" in raw_segment:
+        # Canonical contract: integer milliseconds (start_ms/end_ms).
+        # Legacy float-second start/end accepted on read for old adapters.
+        if "start_ms" in raw_segment:
+            start_ms = raw_segment.get("start_ms")
+            if isinstance(start_ms, bool) or not isinstance(start_ms, int) or start_ms < 0:
+                raise ASRError(f"adapter output segments[{index}].start_ms must be a non-negative integer")
+            start = start_ms / 1000
+        elif "start" in raw_segment:
+            start = _timestamp(raw_segment.get("start"), "start", index)
+            start_ms = int(round(float(start) * 1000))
+        else:
+            raise ASRError(f"adapter output segments[{index}].start_ms is required")
+        segment: dict[str, object] = {"start": start, "start_ms": start_ms, "text": text}
+        if "end_ms" in raw_segment:
+            end_ms = raw_segment.get("end_ms")
+            if isinstance(end_ms, bool) or not isinstance(end_ms, int) or end_ms < 0:
+                raise ASRError(f"adapter output segments[{index}].end_ms must be a non-negative integer")
+            if end_ms < start_ms:
+                raise ASRError(f"adapter output segments[{index}].end_ms must not precede start_ms")
+            segment["end"] = end_ms / 1000
+            segment["end_ms"] = end_ms
+        elif "end" in raw_segment:
             end = _timestamp(raw_segment["end"], "end", index)
             if end < start:
                 raise ASRError(f"adapter output segments[{index}].end must not precede start")
             segment["end"] = end
+            segment["end_ms"] = int(round(float(end) * 1000))
         speaker = raw_segment.get("speaker")
         if speaker is not None:
             if not isinstance(speaker, str) or not speaker.strip():

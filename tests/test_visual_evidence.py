@@ -136,3 +136,63 @@ class OcrMissingBinaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvidenceContractTests(unittest.TestCase):
+    def test_record_validates_and_verified_requires_artifact(self) -> None:
+        from media_distill.contracts import validate_evidence
+        from media_distill.visual_evidence import VisualEvidenceError as VEErr
+
+        with tempfile.TemporaryDirectory() as tmp:
+            frame = Path(tmp) / "f.jpg"
+            frame.write_bytes(b"img")
+            rec = evidence_record(creator_id="c", course_id="k", video_id="VID1",
+                                  kind="visual-frame", artifact_path=frame,
+                                  start_ms=100, end_ms=200, verification_status="verified")
+            self.assertEqual(validate_evidence(rec), [])
+            self.assertEqual(len(rec["evidence_id"]), 64)
+            self.assertEqual(rec["source_key"], "youtube:VID1")
+            with self.assertRaises(VEErr):
+                evidence_record(creator_id="c", course_id="k", video_id="VID1",
+                                kind="visual-frame", artifact_path=Path(tmp) / "missing.jpg",
+                                verification_status="verified")
+
+    def test_invalid_evidence_rejected(self) -> None:
+        from media_distill.contracts import validate_evidence
+
+        base = {"source_key": "youtube:VID1", "kind": "visual-frame", "schema_version": 1}
+        self.assertIn("end_before_start", validate_evidence({**base, "start_ms": 5, "end_ms": 1}))
+        self.assertIn("invalid_artifact_sha256", validate_evidence({**base, "artifact_sha256": "zz"}))
+        self.assertIn("verified_without_artifact_hash", validate_evidence({**base, "verification_status": "verified"}))
+        self.assertIn("invalid_start_ms", validate_evidence({**base, "start_ms": -1}))
+
+    def test_bounds_validated(self) -> None:
+        from media_distill.visual_evidence import VisualEvidenceError as VEErr
+
+        with self.assertRaises(VEErr):
+            extract_frame(Path("x.mp4"), -5, Path("y.jpg"))
+        with self.assertRaises(VEErr):
+            detect_scene_changes(Path("x.mp4"), threshold=2.0)
+        with self.assertRaises(VEErr):
+            contact_sheet(Path("x.mp4"), Path("y.jpg"), every_ms=0)
+
+
+class ScreenDedupTests(unittest.TestCase):
+    def test_subtle_ocr_change_not_deduped(self) -> None:
+        items = [
+            {"path": "a.png", "ahash": 12345, "ocr_text": "feature_flag = true"},
+            {"path": "b.png", "ahash": 12345, "ocr_text": "feature_flag = false"},
+            {"path": "c.png", "ahash": 12345, "ocr_text": "feature_flag = true"},
+        ]
+        kept, dropped = dedup_frames(items)
+        self.assertEqual([i["path"] for i in kept], ["a.png", "b.png"])
+        self.assertEqual([i["path"] for i in dropped], ["c.png"])
+
+    def test_exact_sha_dedups_regardless_of_ocr(self) -> None:
+        items = [
+            {"path": "a.png", "ahash": 1, "sha256": "x" * 64, "ocr_text": "one"},
+            {"path": "b.png", "ahash": 999, "sha256": "x" * 64, "ocr_text": "two"},
+        ]
+        kept, dropped = dedup_frames(items)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(len(dropped), 1)
