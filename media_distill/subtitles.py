@@ -67,9 +67,22 @@ def parse_subtitles(text: str) -> dict[str, list[dict[str, str]]]:
 
         # Collect payload lines until the blank line that ends the cue. YouTube
         # auto-captions use a single space as a placeholder line, so only a
-        # truly empty line ends the payload.
+        # truly empty line ends the payload. A truly empty line directly after
+        # the timing line is an artifact when payload text follows it; when an
+        # index, timing line, or EOF follows, the cue is genuinely empty.
         payload_parts: list[str] = []
-        while i < len(lines) and lines[i] != "":
+        while i < len(lines):
+            if lines[i] == "":
+                nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+                if (
+                    not payload_parts
+                    and nxt
+                    and not _CUE_INDEX_RE.match(nxt)
+                    and not _TIMING_RE.match(nxt)
+                ):
+                    i += 1
+                    continue
+                break
             payload_parts.append(lines[i].strip())
             i += 1
 

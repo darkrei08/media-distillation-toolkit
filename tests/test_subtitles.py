@@ -115,6 +115,32 @@ class ParseSubtitlesTests(unittest.TestCase):
             parse_subtitles(text)
         self.assertIn("malformed timing line", str(ctx.exception))
 
+    def test_blank_line_directly_after_timing_does_not_orphan_payload(self) -> None:
+        # YouTube auto-caption artifact: truly empty line between the timing
+        # line and the payload, plus a genuinely empty cue in the middle.
+        text: str = (
+            "1\n"
+            "00:00:01,000 --> 00:00:04,000\n"
+            "\n"
+            "Hello world\n"
+            "\n"
+            "2\n"
+            "00:00:05,000 --> 00:00:08,000\n"
+            "\n"
+            "3\n"
+            "00:00:09,000 --> 00:00:12,000\n"
+            "Third cue\n"
+        )
+        self.assertEqual(
+            parse_subtitles(text),
+            {
+                "segments": [
+                    {"start": "00:00:01", "text": "Hello world"},
+                    {"start": "00:00:09", "text": "Third cue"},
+                ]
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
