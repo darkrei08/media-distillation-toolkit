@@ -161,5 +161,50 @@ class GateTests(unittest.TestCase):
             fetch.assert_called_once()
 
 
+class AsrFallbackTests(unittest.TestCase):
+    def test_transcribe_audio_invokes_whisper_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audio = root / "VIDONE12345.m4a"
+            audio.write_bytes(b"fake")
+            target = root / "VIDONE12345.it.srt"
+
+            def fake_run(cmd, **kwargs):
+                self.assertEqual(cmd[0], "whisper")
+                self.assertIn("--language", cmd)
+                (root / "VIDONE12345.srt").write_text(SRT, encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            from media_distill import course_sync as cs
+
+            with mock.patch("media_distill.course_sync.subprocess.run", side_effect=fake_run):
+                cs._transcribe_audio(audio, target)
+            self.assertEqual(target.read_text(encoding="utf-8"), SRT)
+
+    def test_main_transcribes_when_subtitles_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            gate = _gate_file(root, source_url="https://www.youtube.com/playlist?list=PLtest")
+            entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
+
+            def fake_transcribe(audio_path: Path, srt_path: Path) -> None:
+                srt_path.write_text(SRT, encoding="utf-8")
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
+                mock.patch("media_distill.course_sync.fetch_subs", return_value=None), \
+                mock.patch("media_distill.course_sync.fetch_audio", return_value=Path("audio.m4a")), \
+                mock.patch("media_distill.course_sync._transcribe_audio", side_effect=fake_transcribe):
+                rc = course_sync_main([
+                    "--repo", str(repo),
+                    "--gate", str(gate),
+                    "--playlist", "https://www.youtube.com/playlist?list=PLtest",
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 0)
+            notes = sorted((repo / "distillations" / "videos").glob("*.md"))
+            self.assertEqual(len(notes), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

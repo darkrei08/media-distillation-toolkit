@@ -4,8 +4,9 @@ Used by GitHub Actions: fetch playlist subtitles with yt-dlp, distill them
 with the CLI pipeline, and regenerate per-video notes in the docs repo.
 Media and full transcripts stay in the runner workspace; only derived
 notes (timestamps, short excerpts, content hashes) reach the repository.
-Videos without downloadable subtitles are reported as pending transcription
-and skipped; no ASR runs here.
+Videos without downloadable subtitles fall back to the external `whisper`
+CLI (subprocess, like yt-dlp) and are otherwise reported as pending
+transcription; this module imports only the standard library.
 """
 
 from __future__ import annotations
@@ -341,6 +342,44 @@ def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
     return None
 
 
+def _transcribe_audio(audio_path: Path, srt_path: Path) -> None:
+    # External whisper CLI, like yt-dlp: the toolkit stays stdlib-only.
+    # Word-level alignment is the WhisperX upgrade path (see references.md).
+    import os
+
+    model_name = os.environ.get("COURSE_ASR_MODEL", "small")
+    proc = subprocess.run(
+        ["whisper", str(audio_path), "--model", model_name, "--language", "it",
+         "--output_dir", str(srt_path.parent), "--output_format", "srt", "--fp16", "False"],
+        capture_output=True, text=True, timeout=1800, check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"whisper CLI failed: {(proc.stderr or '').strip()[:300]}")
+    produced = srt_path.parent / f"{audio_path.stem}.srt"
+    if produced != srt_path:
+        if not produced.is_file():
+            raise RuntimeError("whisper CLI produced no SRT output")
+        produced.replace(srt_path)
+
+
+def fetch_audio(entry: dict, dest_dir: Path) -> Path | None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            ["yt-dlp", "-x", "--audio-format", "m4a", "-o", str(dest_dir / "%(id)s.%(ext)s"), entry["url"]],
+            capture_output=True, text=True, timeout=1800, check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    for ext in ("m4a", "mp3", "opus", "webm", "ogg"):
+        candidate = dest_dir / f"{entry['id']}.{ext}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="micio-distill-course-sync")
     parser.add_argument("--repo", required=True, type=Path, help="docs repository checkout")
@@ -381,10 +420,20 @@ def main(argv: list[str] | None = None) -> int:
     distilled_entries: list[dict] = []
     pending: list[str] = []
     for entry in entries:
-        if fetch_subs(entry, input_dir) is None:
-            pending.append(entry["id"])
-        else:
-            distilled_entries.append(entry)
+        srt_path = fetch_subs(entry, input_dir)
+        if srt_path is None:
+            audio_path = fetch_audio(entry, input_dir)
+            if audio_path is not None:
+                asr_srt = input_dir / f"{entry['id']}.it.srt"
+                try:
+                    _transcribe_audio(audio_path, asr_srt)
+                    srt_path = asr_srt
+                except Exception as error:  # ASR is best-effort fallback
+                    print(f"warn: ASR failed for {entry['id']}: {_error_label(error)}", file=sys.stderr)
+            if srt_path is None:
+                pending.append(entry["id"])
+                continue
+        distilled_entries.append(entry)
     if not distilled_entries:
         print("error: no subtitles fetched for any playlist entry", file=sys.stderr)
         return 1
