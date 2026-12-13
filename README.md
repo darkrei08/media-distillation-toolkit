@@ -78,7 +78,7 @@ export PINCHFLAT_PASSWORD='replace-me'
 export PINCHFLAT_MEDIA_PROFILE_ID=1
 
 mkdir -p "$PINCHFLAT_CONFIG_DIR" "$PINCHFLAT_STAGING_DIR" "$TRUENAS_MEDIA_ROOT"
-docker compose -f deploy/compose.yaml config
+docker compose -f deploy/compose.yaml config --services
 docker compose -f deploy/compose.yaml up -d
 ```
 
@@ -123,6 +123,20 @@ The client uses these environment variables:
 The API surface is intentionally narrow: create a source with `POST /sources`, read media with `GET /api/media`, inspect one item with `GET /api/media/:id`, and force a retry with `POST /api/media/:id/actions/download`. Pinchflat remains the owner of download status and file paths. The manifest remains the owner of corpus membership, transcript provenance, checksums, and retention decisions.
 
 See [`docs/pinchflat-fetch-lane.md`](docs/pinchflat-fetch-lane.md) for the ownership and reconciliation contract.
+
+## Pocket ID SSO (OIDC) and PostgreSQL
+
+Pinchflat-NGX login uses Pocket ID (OIDC, passkey) instead of local
+accounts. Pocket ID currently stores its state in PostgreSQL
+(`pocket-db` service, `pocketid` database) behind a Caddy TLS proxy
+for container-side discovery; Pinchflat was migrated from SQLite to
+the PostgreSQL image build (`2026.11.2-postgres`) with the in-app
+`/postgres_migration` transfer, keeping the SQLite config as a
+timestamped backup under the ignored runtime directory. LAN entry is
+`http://192.168.87.15:8946`; Pocket ID itself is reached over HTTPS
+at `https://herdr.tail624b7.ts.net:8948`. Setup, required env keys,
+certificate renewal, and rollback are documented in
+[deploy/pocket-id/README.md](deploy/pocket-id/README.md).
 
 ## Input formats and transcription boundary
 
