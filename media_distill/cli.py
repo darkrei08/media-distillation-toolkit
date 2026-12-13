@@ -407,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     watch_parser.add_argument("--dry-run", action="store_true", help="report new videos without importing or distilling")
 
+    subparsers.add_parser("doctor", help="report local tool availability as JSON (ffmpeg/ffprobe/tesseract/yt-dlp)")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "watch":
@@ -509,6 +511,30 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"gate-ok: {args.gate}")
             return 0
+        if args.command == "doctor":
+            import subprocess
+
+            def _tool(name: str, version_args: list[str] | None = None) -> dict:
+                found = shutil.which(name)
+                version = None
+                if found and version_args:
+                    try:
+                        proc = subprocess.run([found, *version_args], capture_output=True, text=True, timeout=15, check=False)
+                        lines = ((proc.stdout or "") + (proc.stderr or "")).splitlines()
+                        version = lines[0] if lines else None
+                    except (OSError, subprocess.TimeoutExpired):
+                        version = None
+                return {"path": found, "version": version}
+
+            report = {
+                "ffmpeg": _tool("ffmpeg", ["-version"]),
+                "ffprobe": _tool("ffprobe", ["-version"]),
+                "tesseract": _tool("tesseract", ["--version"]),
+                "yt-dlp": _tool("yt-dlp", ["--version"]),
+            }
+            _emit(json.dumps(report, sort_keys=True))
+            return 0 if report["ffmpeg"]["path"] and report["ffprobe"]["path"] else 1
+
         data = _read_json(args.manifest if args.command == "validate" else args.transcript)
         if args.command == "validate":
             errors = validate_manifest(data)

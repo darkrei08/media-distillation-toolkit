@@ -13,6 +13,7 @@ authors = [{ name = "Project contributors" }]
 dependencies = []
 
 [project.scripts]
+media-distill = "media_distill.cli:main"
 micio-distill = "media_distill.cli:main"
 
 [tool.setuptools.packages.find]
