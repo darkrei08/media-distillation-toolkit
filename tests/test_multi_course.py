@@ -139,6 +139,10 @@ class MultiCourseTests(unittest.TestCase):
             _note_filename("../escape")
         with self.assertRaises(ValueError):
             _note_filename("")
+        with self.assertRaises(ValueError):
+            _note_filename("*")
+        with self.assertRaises(ValueError):
+            _note_filename("a*b")
 
 
     def test_migrated_numbered_lesson_reused_not_duplicated(self) -> None:
@@ -163,6 +167,8 @@ class MultiCourseTests(unittest.TestCase):
             self.assertFalse((repo / "courses" / "delta" / "lessons" / _note_filename("DDDD0000001")).exists())
             self.assertEqual((repo / "courses" / "delta" / "README.md").read_text(encoding="utf-8"), "CURATED README SENTINEL\n")
             self.assertTrue((repo / "courses" / "delta" / "course-map.md").is_file())
+            course_map = (repo / "courses" / "delta" / "course-map.md").read_text(encoding="utf-8")
+            self.assertIn("(lessons/01-custom-slug.md)", course_map)
 
 
 class AttemptStateTests(unittest.TestCase):

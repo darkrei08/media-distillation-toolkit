@@ -82,8 +82,10 @@ HUMAN_EDITED_MARKER = "<!-- human-edited -->"
 
 
 def _validate_source_id(vid: object) -> str:
-    if (not isinstance(vid, str) or not vid or vid in {".", ".."} or ".." in vid
-            or "/" in vid or "\\" in vid or any(ord(c) < 32 for c in vid)):
+    # Safe alphabet only: ids are interpolated into glob patterns and file
+    # names, so glob metacharacters (* ? [ ]) and separators must never
+    # reach those call sites (wave-3 round-2 review).
+    if not isinstance(vid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", vid or ""):
         raise ValueError(f"unsafe source id: {vid!r}")
     return vid
 
@@ -427,8 +429,9 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
             continue
         srt_hash = hashlib.sha256(srt_path.read_bytes()).hexdigest()
         fname = _note_filename(vid)
-        rows_map.append((n, topic, video["title"], fname, vid))
         note_path = _existing_lesson_path(lessons_dir, vid) or (lessons_dir / fname)
+        fname = note_path.name
+        rows_map.append((n, topic, video["title"], fname, vid))
         if note_path.is_file():
             existing_note = note_path.read_text(encoding="utf-8")
             if HUMAN_EDITED_MARKER in existing_note:
