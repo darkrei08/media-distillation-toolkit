@@ -213,24 +213,29 @@ class AsrFallbackTests(unittest.TestCase):
                 got = cs.fetch_subs(entry, dest)
             self.assertEqual(got, dest / f"{V1}.it.srt")
 
-    def test_transcribe_audio_invokes_whisper_cli(self) -> None:
+    def test_transcribe_audio_uses_unified_adapter(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             audio = root / "VIDONE12345.m4a"
             audio.write_bytes(b"fake")
-            target = root / "VIDONE12345.it.srt"
+            target = root / "VIDONE12345.asr.srt"
+            seen: dict = {}
 
-            def fake_run(cmd, **kwargs):
-                self.assertEqual(cmd[0], "whisper")
-                self.assertIn("--language", cmd)
-                (root / "VIDONE12345.srt").write_text(SRT, encoding="utf-8")
-                return mock.Mock(returncode=0, stdout="", stderr="")
+            def fake_adapter(audio_path, output_path, cmd):
+                seen["cmd"] = cmd
+                Path(output_path).write_text('{"segments": []}', encoding="utf-8")
+                return {"segments": [{"start": 0.0, "end": 1.5, "text": "ciao"}, {"start": 1.5, "text": "mondo"}]}
 
             from media_distill import course_sync as cs
 
-            with mock.patch("media_distill.course_sync.subprocess.run", side_effect=fake_run):
+            with mock.patch("media_distill.course_sync.transcribe_audio", side_effect=fake_adapter):
                 cs._transcribe_audio(audio, target, language="it")
-            self.assertEqual(target.read_text(encoding="utf-8"), SRT)
+            self.assertTrue(any("faster_whisper_adapter.py" in p for p in seen["cmd"]))
+            self.assertIn("--language", seen["cmd"])
+            text = target.read_text(encoding="utf-8")
+            self.assertIn("00:00:00,000 --> 00:00:01,500", text)
+            self.assertIn("ciao", text)
+            self.assertIn("mondo", text)
 
     def test_main_transcribes_when_subtitles_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

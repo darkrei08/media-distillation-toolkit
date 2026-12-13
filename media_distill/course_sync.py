@@ -4,9 +4,10 @@ Used by GitHub Actions: fetch playlist subtitles with yt-dlp, distill them
 with the CLI pipeline, and regenerate per-video notes in the docs repo.
 Media and full transcripts stay in the runner workspace; only derived
 notes (timestamps, short excerpts, content hashes) reach the repository.
-Videos without downloadable subtitles fall back to the external `whisper`
-CLI (subprocess, like yt-dlp) and are otherwise reported as pending
-transcription; this module imports only the standard library.
+Videos without downloadable subtitles fall back to the single local ASR
+adapter contract (`media_distill.asr` + `scripts/faster_whisper_adapter.py`,
+MD-ASR-01) and are otherwise reported as pending transcription; this module
+imports only the standard library.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import tempfile
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from .asr import transcribe_audio
 from .cli import _error_label, _gate_source_url, _scope_url
 from .contracts import PROCESSING_STAGES, source_entry, validate_source_entry
 from .rights_gate import check_enqueue
@@ -150,8 +152,8 @@ def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_has
     vid = video["id"]
     origin = video.get("transcript_origin", "downloaded")
     if origin == "asr":
-        input_line = "- Input type: `asr` (local ASR transcript generated with the whisper CLI fallback in CI; NOT creator captions; distilled locally in the runner; not redistributed)"
-        tool_line = f"- Tool/model: `media-distill subtitles+timed` + external `whisper` CLI (ASR fallback), {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`"
+        input_line = "- Input type: `asr` (local ASR transcript generated with the faster-whisper adapter in CI; NOT creator captions; distilled locally in the runner; not redistributed)"
+        tool_line = f"- Tool/model: `media-distill subtitles+timed` + faster-whisper adapter (ASR fallback), {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`"
         confidence_line = "- Confidence: `medium` (local ASR transcript; terminology not yet human-reviewed)"
     else:
         input_line = "- Input type: `captions` (subtitles fetched by yt-dlp in CI, distilled locally in the runner; not redistributed)"
@@ -376,27 +378,36 @@ def fetch_subs(entry: dict, dest_dir: Path, sub_langs: str = "it.*|en.*") -> Pat
     return None
 
 
-def _transcribe_audio(audio_path: Path, srt_path: Path, language: str | None = None) -> None:
-    # External whisper CLI, like yt-dlp: the toolkit stays stdlib-only.
-    # Word-level alignment is the WhisperX upgrade path (see references.md).
-    import os
+def _srt_ts(seconds: float) -> str:
+    ms = int(round(seconds * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
+
+def _segments_to_srt(segments: list[dict]) -> str:
+    lines: list[str] = []
+    for i, seg in enumerate(segments, 1):
+        start = float(seg["start"])
+        end = float(seg.get("end", segments[i]["start"] if i < len(segments) else start + 1.0))
+        lines.append(f"{i}\n{_srt_ts(start)} --> {_srt_ts(end)}\n{seg['text'].strip()}\n")
+    return "\n".join(lines)
+
+
+def _transcribe_audio(audio_path: Path, srt_path: Path, language: str | None = None) -> None:
+    # One ASR adapter contract (MD-ASR-01): media_distill.asr runs the shipped
+    # faster-whisper adapter as a subprocess; WhisperX alignment stays an
+    # adapter-level upgrade, not a second code path here.
     model_name = os.environ.get("COURSE_ASR_MODEL", "small")
-    cmd = ["whisper", str(audio_path), "--model", model_name]
+    script = Path(__file__).resolve().parent.parent / "scripts" / "faster_whisper_adapter.py"
+    cmd = [sys.executable, str(script), "--model", model_name, "--device", "cpu", "--compute-type", "int8"]
     if language:
         cmd += ["--language", language]
-    cmd += ["--output_dir", str(srt_path.parent), "--output_format", "srt", "--fp16", "False"]
-    proc = subprocess.run(
-        cmd,
-        capture_output=True, text=True, timeout=1800, check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"whisper CLI failed: {(proc.stderr or '').strip()[:300]}")
-    produced = srt_path.parent / f"{audio_path.stem}.srt"
-    if produced != srt_path:
-        if not produced.is_file():
-            raise RuntimeError("whisper CLI produced no SRT output")
-        produced.replace(srt_path)
+    json_path = srt_path.with_suffix("").with_suffix(".json")
+    transcript = transcribe_audio(audio_path, json_path, cmd)
+    segments = transcript["segments"]  # type: ignore[assignment]
+    srt_path.write_text(_segments_to_srt(segments), encoding="utf-8")  # type: ignore[arg-type]
 
 
 def fetch_audio(entry: dict, dest_dir: Path) -> Path | None:
