@@ -1,0 +1,4 @@
+herdr.tail624b7.ts.net:8948 {
+	tls /certs/tls.crt /certs/tls.key
+	reverse_proxy pocket-id:1411
+}

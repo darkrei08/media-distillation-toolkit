@@ -114,6 +114,20 @@ The API surface is intentionally narrow: create a source with `POST /sources`, r
 
 See [`docs/pinchflat-fetch-lane.md`](docs/pinchflat-fetch-lane.md) for the ownership and reconciliation contract.
 
+## Pocket ID SSO (OIDC) and PostgreSQL
+
+Pinchflat-NGX login uses Pocket ID (OIDC, passkey) instead of local
+accounts. Pocket ID currently stores its state in PostgreSQL
+(`pocket-db` service, `pocketid` database) behind a Caddy TLS proxy
+for container-side discovery; Pinchflat was migrated from SQLite to
+the PostgreSQL image build (`2026.11.2-postgres`) with the in-app
+`/postgres_migration` transfer, keeping the SQLite config as a
+timestamped backup under the ignored runtime directory. LAN entry is
+`http://192.168.87.15:8946`; Pocket ID itself is reached over HTTPS
+at `https://herdr.tail624b7.ts.net:8948`. Setup, required env keys,
+certificate renewal, and rollback are documented in
+[deploy/pocket-id/README.md](deploy/pocket-id/README.md).
+
 ## Input formats and transcription boundary
 
 A manifest is an object with a valid HTTP(S) `source_url` and a non-empty `videos` array. Each video requires a unique `id`, a non-empty `title`, and a valid HTTP(S) `url`. A transcript is either a segment array or an object containing `segments`; each segment requires `text` and may contain `timestamp` or `start`, plus `speaker`.

@@ -1,0 +1,23 @@
+services:
+  pocket-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pocket
+      POSTGRES_PASSWORD: ${POCKET_DB_PASSWORD}
+      POSTGRES_DB: pocketid
+    volumes:
+      - pocket-db-data:/var/lib/postgresql/data
+    networks:
+      - shared
+  pocket-id:
+    environment:
+      DB_CONNECTION_STRING: ${DB_CONNECTION_STRING}
+
+volumes:
+  pocket-db-data:
+
+networks:
+  shared:
+    external: true
+    name: media-distill_default

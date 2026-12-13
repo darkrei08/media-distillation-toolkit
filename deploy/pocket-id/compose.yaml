@@ -1,0 +1,26 @@
+services:
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id@sha256:1245337d448f53626d7dad60babd8971360ffc1feef7950a49664b6ba69d7002
+    container_name: pocket-id
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_URL: https://herdr.tail624b7.ts.net:8948
+      TRUST_PROXY_HEADERS: "true"
+      ALLOW_INSECURE_CALLBACK_URLS: "true"
+    ports:
+      - "127.0.0.1:8948:1411"
+      - "192.168.87.15:8948:1411"
+    networks:
+      - shared
+    volumes:
+      - pocket-id-data:/app/data
+
+volumes:
+  pocket-id-data:
+
+networks:
+  shared:
+    external: true
+    name: media-distill_default
