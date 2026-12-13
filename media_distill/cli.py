@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import unicodedata
 from pathlib import Path
@@ -184,6 +185,104 @@ def _error_label(error: BaseException) -> str:
     return str(error)
 
 
+def _srt_lang(path: Path) -> str:
+    match = re.search(r"\]\.(?P<lang>[A-Za-z0-9_-]+)\.srt$", path.name, re.IGNORECASE)
+    return match.group("lang").lower() if match else "orig"
+
+
+def _discover_downloads(media_root: Path, known_ids: set[str]) -> tuple[list[dict], list[dict]]:
+    # Pinchflat monitoring downloads new playlist items into per-lesson
+    # folders under the media root; anything there whose info.json id is
+    # not in the project manifest yet is new work for the project.
+    new: list[dict] = []
+    pending: list[dict] = []
+    if not media_root.is_dir():
+        return new, pending
+    courses = [
+        p for p in media_root.iterdir()
+        if p.is_dir() and p.name != "projects" and not p.name.startswith(".")
+    ]
+    for course in sorted(courses):
+        for lesson in sorted(p for p in course.iterdir() if p.is_dir()):
+            infos = sorted(lesson.glob("*.info.json"))
+            if not infos:
+                continue
+            try:
+                info = _read_json(infos[0])
+            except ValueError:
+                continue
+            if not isinstance(info, dict):
+                continue
+            video_id = info.get("id")
+            if not isinstance(video_id, str) or not video_id or video_id in known_ids:
+                continue
+            known_ids.add(video_id)
+            files = [p for p in sorted(lesson.iterdir()) if p.is_file()]
+            mp4s = [p for p in files if p.suffix.lower() == ".mp4" and f"[{video_id}]" in p.name]
+            srts = [p for p in files if p.suffix.lower() == ".srt" and f"[{video_id}]" in p.name]
+            title = info.get("title")
+            entry: dict = {
+                "id": video_id,
+                "title": title if isinstance(title, str) and title.strip() else lesson.name,
+                "url": info.get("webpage_url")
+                or f"https://www.youtube.com/watch?v={video_id}",
+            }
+            if mp4s and srts:
+                entry["mp4"] = mp4s[0]
+                entry["srt"] = srts[0]
+                new.append(entry)
+            elif mp4s:
+                pending.append(entry)
+    return new, pending
+
+
+def _import_download(proj: Path, candidate: dict) -> None:
+    input_dir = proj / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    video_id = candidate["id"]
+    shutil.copy2(candidate["mp4"], input_dir / f"{video_id}.mp4")
+    lang = _srt_lang(candidate["srt"])
+    dst_srt = input_dir / (f"{video_id}.srt" if lang == "orig" else f"{video_id}.{lang}.srt")
+    shutil.copy2(candidate["srt"], dst_srt)
+
+
+def _watch_project(args: argparse.Namespace) -> int:
+    proj = _resolve_project(args.project, args.media_root)
+    if args.media_root is None:
+        raise ValueError("--media-root, TRUENAS_MEDIA_ROOT, or PINCHFLAT_MEDIA_ROOT is required")
+    manifest_path = proj / "manifests" / "playlist.json"
+    manifest = _read_json(manifest_path)
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be a JSON object")
+    errors = validate_manifest(manifest)
+    if errors:
+        for error in errors:
+            _emit(f"invalid: {error}", err=True)
+        return 1
+    known_ids = {video["id"] for video in manifest["videos"]}
+    new, pending = _discover_downloads(args.media_root, known_ids)
+    for entry in pending:
+        _emit(f"watch: {entry['id']} needs_transcription")
+    if args.dry_run:
+        for entry in new:
+            _emit(f"watch: {entry['id']} new (dry-run)")
+        _emit(f"watch: {len(new)} new, {len(pending)} pending, 0 imported")
+        return 0
+    if not new:
+        _emit(f"watch: 0 new, {len(pending)} pending, 0 imported")
+        return 0
+    for entry in new:
+        _import_download(proj, entry)
+        manifest["videos"].append(
+            {"id": entry["id"], "title": entry["title"], "url": entry["url"]}
+        )
+        _emit(f"watch: {entry['id']} imported")
+    _write_manifest(manifest, manifest_path)
+    rc = _run_project(argparse.Namespace(project=str(proj), media_root=args.media_root))
+    _emit(f"watch: {len(new)} new, {len(pending)} pending, {len(new)} imported")
+    return rc
+
+
 def _run_project(args: argparse.Namespace) -> int:
     proj = _resolve_project(args.project, args.media_root)
     manifest = _read_json(proj / "manifests" / "playlist.json")
@@ -299,8 +398,20 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("TRUENAS_MEDIA_ROOT") or os.environ.get("PINCHFLAT_MEDIA_ROOT"),
     )
 
+    watch_parser = subparsers.add_parser("watch", help="import newly downloaded videos into a project and distill them")
+    watch_parser.add_argument("project", help="project slug under <media-root>/projects/ or a project directory")
+    watch_parser.add_argument(
+        "--media-root",
+        type=Path,
+        default=os.environ.get("TRUENAS_MEDIA_ROOT") or os.environ.get("PINCHFLAT_MEDIA_ROOT"),
+    )
+    watch_parser.add_argument("--dry-run", action="store_true", help="report new videos without importing or distilling")
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "watch":
+            return _watch_project(args)
+
         if args.command == "run":
             return _run_project(args)
 
