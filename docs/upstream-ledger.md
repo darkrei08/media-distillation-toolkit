@@ -62,6 +62,12 @@ extraction (integer ms), tile contact sheet, ffmpeg scene-score timestamps,
 stdlib average-hash deduplication, unified `evidence_record` (creator/course/
 video ids, ms window, sha256, config fingerprint, verification status).
 Scene detection verified on a synthetic 3-segment concat video (2 cuts).
+MD-VIS-03/#39 (2026-12-13): intra-scene screen changes via fixed-interval
+sampling + consecutive aHash divergence (`detect_screen_changes`), excluding
+timestamps within one interval of ffmpeg scene cuts. Benchmark on synthetic
+gradual-slide fixture (320x180, box slides over ~3 s): scene cuts = [] (miss),
+screen detector finds the slide window; no new dependency (PySceneDetect/OpenCV
+stay DEFER).
 
 ## Performance and canary (MD-PERF-01, MD-CANARY-01)
 
