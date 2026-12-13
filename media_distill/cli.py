@@ -1,10 +1,12 @@
 """Command-line interface for media-distillation-toolkit."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 from .asr import ASRError, transcribe_audio
@@ -13,7 +15,8 @@ from .pinchflat import PinchflatClient, PinchflatError
 from .reconcile import reconcile
 from .subtitles import parse_subtitles
 from .rights_gate import check_enqueue, validate_gate
-from .timed_transcript import parse_timed_transcript
+from .timed_transcript import parse_timed_transcript, transcript_timed_hash
+from .citations import build_citation
 from .transcript import render_transcript
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -59,6 +62,173 @@ def _submitted_url(value: str) -> str:
         if k.lower() in _IDENTITY_QUERY_PARAMS and re.fullmatch(r"[\w\-]+", v)
     ]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+
+
+_RUN_PIPELINE_VERSION = "micio-distill-run:v1"
+_RUN_OUTPUTS = ("segments.json", "citations.json", "notes.md")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_SUBTITLE_SUFFIXES = {".srt": "srt", ".vtt": "vtt", ".ass": "ass"}
+
+
+def _resolve_project(value: str, media_root: Path | None) -> Path:
+    candidate = Path(value)
+    if candidate.is_dir():
+        return candidate
+    if not _SLUG_RE.match(value):
+        raise ValueError(f"invalid project slug: {value!r}")
+    if media_root is None:
+        raise ValueError("--media-root, TRUENAS_MEDIA_ROOT, or PINCHFLAT_MEDIA_ROOT is required")
+    return media_root / "projects" / value
+
+
+def _processing_fingerprint(raw: bytes) -> str:
+    payload = (
+        _RUN_PIPELINE_VERSION.encode("utf-8") + b"\x00"
+        + hashlib.sha256(raw).digest() + b"\x00"
+        + unicodedata.unidata_version.encode("ascii")
+    )
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _subtitle_files(input_dir: Path, video_id: str) -> list[tuple[str, Path]]:
+    found: list[tuple[str, Path]] = []
+    if input_dir.is_dir():
+        for path in sorted(input_dir.iterdir()):
+            if not path.is_file() or path.suffix.lower() not in _SUBTITLE_SUFFIXES:
+                continue
+            stem = path.name[: -len(path.suffix)]
+            if stem == video_id:
+                lang = "orig"
+            elif stem.startswith(video_id + "."):
+                lang = stem[len(video_id) + 1:] or "orig"
+            else:
+                continue
+            found.append((lang, path))
+    return found
+
+
+def _cache_hit(out_dir: Path, transcript_path: Path, fingerprint: str) -> bool:
+    cache_path = out_dir / "cache.json"
+    if not cache_path.is_file() or not transcript_path.is_file():
+        return False
+    if any(not (out_dir / name).is_file() for name in _RUN_OUTPUTS):
+        return False
+    try:
+        cache = _read_json(cache_path)
+    except ValueError:
+        return False
+    return (
+        isinstance(cache, dict)
+        and cache.get("pipeline_version") == _RUN_PIPELINE_VERSION
+        and cache.get("processing_fingerprint") == fingerprint
+    )
+
+
+def _distill_one(proj: Path, video_id: str, subtitle: Path, lang: str) -> tuple[str, int | None]:
+    raw_bytes = subtitle.read_bytes()
+    text = raw_bytes.decode("utf-8-sig")
+    fingerprint = _processing_fingerprint(raw_bytes)
+    transcript_path = proj / "transcripts" / f"{video_id}.{lang}.json"
+    out_dir = proj / "distilled" / f"{video_id}.{lang}"
+    if _cache_hit(out_dir, transcript_path, fingerprint):
+        return "skipped", None
+    transcript = parse_subtitles(text)
+    parsed = parse_timed_transcript(text, _SUBTITLE_SUFFIXES[subtitle.suffix.lower()])
+    timed_hash = transcript_timed_hash(parsed.records)
+    natural_key = f"media-distillation|youtube|{video_id}"
+    citations = [
+        build_citation(
+            record,
+            transcript_timed_hash_hex=timed_hash,
+            processing_fingerprint=fingerprint,
+            natural_key=natural_key,
+        )
+        for record in parsed.records
+    ]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    transcript_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_manifest(transcript, transcript_path)
+    _write_manifest(
+        {"records": parsed.records, "quarantine": parsed.quarantine},
+        out_dir / "segments.json",
+    )
+    _write_manifest(
+        {
+            "video_id": video_id,
+            "natural_key": natural_key,
+            "transcript_timed_hash": timed_hash,
+            "processing_fingerprint": fingerprint,
+            "citations": citations,
+        },
+        out_dir / "citations.json",
+    )
+    (out_dir / "notes.md").write_text(render_transcript(transcript), encoding="utf-8")
+    _write_manifest(
+        {
+            "pipeline_version": _RUN_PIPELINE_VERSION,
+            "processing_fingerprint": fingerprint,
+            "input_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "outputs": list(_RUN_OUTPUTS),
+        },
+        out_dir / "cache.json",
+    )
+    return "done", len(transcript["segments"])
+
+
+def _error_label(error: BaseException) -> str:
+    # Records persisted to manifests must not embed full host paths: keep
+    # only the exception type and the file basename.
+    if isinstance(error, OSError) and error.filename:
+        detail = error.strerror or "I/O error"
+        return f"{type(error).__name__}: {Path(error.filename).name}: {detail}"
+    return str(error)
+
+
+def _run_project(args: argparse.Namespace) -> int:
+    proj = _resolve_project(args.project, args.media_root)
+    manifest = _read_json(proj / "manifests" / "playlist.json")
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest must be a JSON object")
+    errors = validate_manifest(manifest)
+    if errors:
+        for error in errors:
+            _emit(f"invalid: {error}", err=True)
+        return 1
+    results: list[dict] = []
+    failed = False
+    for video in manifest["videos"]:
+        video_id = video["id"]
+        files = _subtitle_files(proj / "input", video_id)
+        if not files:
+            failed = True
+            results.append(
+                {"id": video_id, "status": "error", "error": "no subtitle file in input/"}
+            )
+            _emit(f"run: {video_id} error: no subtitle file in input/", err=True)
+            continue
+        for lang, subtitle in files:
+            try:
+                status, segments = _distill_one(proj, video_id, subtitle, lang)
+            except (OSError, ValueError) as error:
+                failed = True
+                results.append(
+                    {"id": video_id, "lang": lang, "status": "error", "error": _error_label(error)}
+                )
+                _emit(f"run: {video_id} error: {error}", err=True)
+                continue
+            entry: dict = {"id": video_id, "lang": lang, "status": status}
+            if segments is not None:
+                entry["segments"] = segments
+            results.append(entry)
+            suffix = f" ({segments} segments)" if segments is not None else ""
+            _emit(f"run: {video_id} {status}{suffix}")
+    summary = {
+        "project": proj.name,
+        "pipeline_version": _RUN_PIPELINE_VERSION,
+        "results": results,
+    }
+    _write_manifest(summary, proj / "manifests" / "last-run.json")
+    return 1 if failed else 0
 
 
 def _gate_source_url(record: object) -> str:
@@ -121,8 +291,19 @@ def main(argv: list[str] | None = None) -> int:
     gate_parser.add_argument("gate", type=Path)
     gate_parser.add_argument("--now", default=None, help="RFC 3339 instant to evaluate expiry against (default: now)")
 
+    run_parser = subparsers.add_parser("run", help="distill every video of a project with cache skip")
+    run_parser.add_argument("project", help="project slug under <media-root>/projects/ or a project directory")
+    run_parser.add_argument(
+        "--media-root",
+        type=Path,
+        default=os.environ.get("TRUENAS_MEDIA_ROOT") or os.environ.get("PINCHFLAT_MEDIA_ROOT"),
+    )
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "run":
+            return _run_project(args)
+
         if args.command == "subtitles":
             raw = args.input.read_text(encoding="utf-8-sig")
             transcript = parse_subtitles(raw)
