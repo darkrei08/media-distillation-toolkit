@@ -52,8 +52,20 @@ Engine: tesseract 5.5.0 via `media_distill/ocr.py` (raw stdout preserved).
 | Synthetic 1280x240 code-like line (`DATABASE_URL=postgres://...`) | 0.26 s | 0.02 | One inserted space (`DATABASE _URL`); punctuation otherwise exact |
 | Real video frame at 60 s (talking-head, little on-screen text) | 0.45 s | n/a (no ground truth) | 36 raw chars of noise: OCR needs screen-content frames, contact sheets are navigation only |
 
-NOT RUN: PaddleOCR, RapidOCR (not installed). Tesseract stays primary until a
-code-screenshot benchmark shows a measurable gap.
+MD-OCR-01 benchmark 2026-12-13 (`scripts/ocr_benchmark.py`, synthetic
+drawtext fixtures ide-dark/terminal/docs-light, CER after whitespace
+normalization, operator host):
+
+| Fixture | Tesseract 5 CER / ms | RapidOCR CER / ms |
+| --- | --- | --- |
+| ide-dark | 0.000 / 211-270 | 0.000 / 1418 |
+| terminal | 0.025 / 243-302 | 0.150 / 1843 |
+| docs-light | 0.000 / 258-263 | 0.000 / 2046 |
+
+Verdict: Tesseract stays primary (best CER, ~7x faster). RapidOCR row
+measured in an isolated venv (rapidocr-onnxruntime), not a repo dependency.
+NOT RUN: PaddleOCR (paddlepaddle wheel disproportionate for this benchmark),
+real IDE screenshot fixtures (none authorized/committed yet).
 
 ## Visual pipeline (MD-VIS-01..04)
 
