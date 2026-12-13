@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .asr import transcribe_audio
 from .cli import _error_label, _gate_source_url, _scope_url
-from .contracts import PROCESSING_STAGES, source_entry, validate_source_entry
+from .contracts import PROCESSING_STAGES, processing_fingerprint, source_entry, validate_source_entry
 from .rights_gate import check_enqueue
 
 def topic_for(title: str, config: dict | None = None) -> tuple[str, list[str]]:
@@ -76,6 +76,102 @@ def _write_json(path: Path, value: object) -> None:
 
 
 _STAGE_RANK = {name: i for i, name in enumerate(PROCESSING_STAGES)}
+_TRANSCRIBED_RANK = _STAGE_RANK["transcribed"]
+_COURSE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+HUMAN_EDITED_MARKER = "<!-- human-edited -->"
+
+
+def _validate_source_id(vid: object) -> str:
+    if (not isinstance(vid, str) or not vid or vid in {".", ".."} or ".." in vid
+            or "/" in vid or "\\" in vid or any(ord(c) < 32 for c in vid)):
+        raise ValueError(f"unsafe source id: {vid!r}")
+    return vid
+
+
+def _safe_stem(vid: str) -> str:
+    """Filesystem-safe, case-insensitive-FS-unique stem for a source id.
+
+    Lowercase safe ids pass through unchanged. Anything else (uppercase,
+    punctuation) is lowercased, sanitized and suffixed with a content hash
+    of the exact id, so `AbC123` and `aBc123` never collide and no path
+    traversal is possible.
+    """
+    _validate_source_id(vid)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", vid)
+    if safe == vid and vid == vid.lower():
+        return vid
+    digest = hashlib.sha256(vid.encode("utf-8")).hexdigest()[:10]
+    return f"{safe.lower()}-{digest}"
+
+
+def _note_filename(vid: str) -> str:
+    return f"{_safe_stem(vid)}.md"
+
+
+def _course_id(config: dict | None) -> str | None:
+    cid = (config or {}).get("course_id")
+    if cid is None:
+        return None
+    if not isinstance(cid, str) or not _COURSE_SLUG.match(cid):
+        raise ValueError(f"invalid course_id: {cid!r}")
+    return cid
+
+
+def _attempt_fingerprint(entry: dict, config: dict | None, *, origin: str, artifact_hash: str) -> str:
+    cfg = config or {}
+    languages = cfg.get("languages") or ([cfg["asr_language"]] if cfg.get("asr_language") else [])
+    return processing_fingerprint(
+        source_key=f"youtube:{entry['id']}",
+        artifact_hash=artifact_hash,
+        language="|".join(str(x) for x in languages),
+        asr_model=os.environ.get("COURSE_ASR_MODEL", "small") if origin == "asr" else "",
+        origin=origin,
+        config_fingerprint=str(entry.get("config_fingerprint", "")),
+        adapter_version="faster-whisper-adapter-1" if origin == "asr" else "yt-dlp-captions-1",
+    )
+
+
+def _apply_attempt(rec: dict, entry: dict, config: dict | None) -> dict:
+    """Merge one attempt into a catalog record (W3-3).
+
+    `state` always reflects the latest attempt; `last_success_*` fields
+    preserve the last fully transcribed artifact so a failed/pending
+    re-attempt never destroys a valid previous result. A changed
+    fingerprint marks the preserved artifact `stale`.
+    """
+    incoming_state = entry.get("state")
+    incoming_origin = entry.get("transcript_origin")
+    incoming_hash = entry.get("transcript_hash")
+    fingerprint = _attempt_fingerprint(entry, config, origin=incoming_origin or "none", artifact_hash=incoming_hash or "")
+    rec["attempt_fingerprint"] = fingerprint
+    previous_state = rec.get("state")
+    if incoming_state is not None:
+        rec["state"] = incoming_state
+    transcribed = incoming_state is not None and _STAGE_RANK.get(incoming_state, -1) >= _TRANSCRIBED_RANK and bool(incoming_hash)
+    if transcribed:
+        if incoming_hash == rec.get("last_success_transcript_hash") and fingerprint == rec.get("last_success_fingerprint"):
+            # Same artifact re-presented (e.g. generate_docs re-reading the
+            # manifest written before the distilled upgrade): never regress
+            # the recorded state below the last successful stage.
+            current = previous_state or incoming_state
+            if _STAGE_RANK.get(current, -1) > _STAGE_RANK.get(incoming_state, -1):
+                incoming_state = current
+                rec["state"] = current
+        rec["transcript_origin"] = incoming_origin
+        rec["transcript_hash"] = incoming_hash
+        rec["last_success_state"] = incoming_state
+        rec["last_success_transcript_hash"] = incoming_hash
+        rec["last_success_origin"] = incoming_origin
+        rec["last_success_fingerprint"] = fingerprint
+        rec.pop("stale", None)
+    else:
+        last_hash = rec.get("last_success_transcript_hash")
+        if last_hash:
+            rec["transcript_hash"] = last_hash
+            rec["transcript_origin"] = rec.get("last_success_origin", "none")
+            if fingerprint != rec.get("last_success_fingerprint"):
+                rec["stale"] = True
+    return rec
 
 
 def _catalog_record(record: dict, vid: str) -> dict:
@@ -89,12 +185,19 @@ def _catalog_record(record: dict, vid: str) -> dict:
 
 
 def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str, config: dict | None = None) -> list[dict]:
-    """Union existing catalog with this listing (lossless, MD-04).
+    """Union with the existing catalog (lossless, MD-04) per attempt state.
 
-    Previously catalogued entries are retained even when absent from the
-    current listing or failed this run; volatile metadata (title/url) and
-    processing state/origin/hashes refresh from the incoming entries.
+    Legacy mode (no course_id in config): `sources/playlist.json` is the
+    single course view, as before. Multi-course mode: the global
+    `catalog/sources.json` owns source identities + memberships, and each
+    course owns only its view at `courses/<id>/sources/playlist.json`.
+    Syncing one course never touches another course's view or memberships.
     """
+    course_id = _course_id(config)
+    for entry in entries:
+        _validate_source_id(entry.get("id"))
+    if course_id is not None:
+        return _merge_multi_course(repo, entries, playlist_url, config or {}, course_id)
     playlist_path = repo / "sources" / "playlist.json"
     existing = _read_json(playlist_path) if playlist_path.is_file() else []
     if not isinstance(existing, list):
@@ -109,12 +212,7 @@ def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str, config: 
             rec = _catalog_record(by_id[vid], vid)
             rec["title"] = entry.get("title", rec.get("title", vid))
             rec["url"] = entry.get("url", rec.get("url", ""))
-            for field in ("transcript_origin", "transcript_hash"):
-                if entry.get(field) is not None:
-                    rec[field] = entry[field]
-            incoming_state = entry.get("state")
-            if incoming_state is not None and _STAGE_RANK.get(incoming_state, -1) >= _STAGE_RANK.get(rec.get("state", "discovered"), -1):
-                rec["state"] = incoming_state
+            rec = _apply_attempt(rec, entry, config)
         else:
             topic, _docs = topic_for(entry["title"], config)
             rec = source_entry(
@@ -123,8 +221,7 @@ def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str, config: 
                 state=entry.get("state", "discovered"),
                 transcript_origin=entry.get("transcript_origin", "none"),
             )
-            if entry.get("transcript_hash"):
-                rec["transcript_hash"] = entry["transcript_hash"]
+            rec = _apply_attempt(rec, entry, config)
         errors = validate_source_entry(rec)
         if errors:
             raise ValueError(f"invalid catalog entry {vid}: {errors}")
@@ -135,6 +232,69 @@ def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str, config: 
     playlist_path.parent.mkdir(parents=True, exist_ok=True)
     _write_json(playlist_path, merged)
     return merged
+
+
+def _merge_multi_course(repo: Path, entries: list[dict], playlist_url: str, config: dict, course_id: str) -> list[dict]:
+    catalog_path = repo / "catalog" / "sources.json"
+    catalog = _read_json(catalog_path) if catalog_path.is_file() else {"schema_version": 1, "sources": [], "memberships": []}
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("sources"), list):
+        raise ValueError("catalog/sources.json must be an object with a sources array")
+    sources_by_key: dict[str, dict] = {}
+    for source in catalog["sources"]:
+        if isinstance(source, dict) and source.get("key"):
+            sources_by_key[source["key"]] = _catalog_record(source, source.get("platform_id") or source["key"].split(":", 1)[-1])
+    # Seed identities from a legacy playlist when the catalog is still empty
+    # (pre-migration repos); memberships are NOT guessed from it.
+    if not sources_by_key:
+        legacy = repo / "sources" / "playlist.json"
+        if legacy.is_file():
+            legacy_entries = _read_json(legacy)
+            if isinstance(legacy_entries, list):
+                for old in legacy_entries:
+                    if isinstance(old, dict) and old.get("id"):
+                        rec = _catalog_record(old, old["id"])
+                        sources_by_key[rec["key"]] = rec
+    memberships = [m for m in catalog.get("memberships", []) if isinstance(m, dict) and m.get("course_id") and m.get("source_key")]
+    own = {m["source_key"]: dict(m) for m in memberships if m["course_id"] == course_id}
+    others = [m for m in memberships if m["course_id"] != course_id]
+    for position, entry in enumerate(entries, 1):
+        vid = entry["id"]
+        key = f"youtube:{vid}"
+        if key in sources_by_key:
+            rec = dict(sources_by_key[key])
+            rec["title"] = entry.get("title", rec.get("title", vid))
+            rec["url"] = entry.get("url", rec.get("url", ""))
+            rec = _apply_attempt(rec, entry, config)
+        else:
+            topic, _docs = topic_for(entry["title"], config)
+            rec = source_entry(
+                "youtube", vid, entry["title"], entry["url"],
+                source_url=entry.get("source", playlist_url), topic=topic,
+                state=entry.get("state", "discovered"),
+                transcript_origin=entry.get("transcript_origin", "none"),
+            )
+            rec = _apply_attempt(rec, entry, config)
+        errors = validate_source_entry(rec)
+        if errors:
+            raise ValueError(f"invalid catalog entry {vid}: {errors}")
+        sources_by_key[key] = rec
+        membership = own.get(key, {"course_id": course_id, "source_key": key})
+        membership["position"] = position
+        own[key] = membership
+    all_memberships = others + [own[k] for k in sorted(own, key=lambda k: int(own[k].get("position", 0)))]
+    _write_json(catalog_path, {
+        "schema_version": 1,
+        "sources": [sources_by_key[k] for k in sorted(sources_by_key)],
+        "memberships": all_memberships,
+    })
+    course_sources = [sources_by_key[m["source_key"]] for m in own.values() if m["source_key"] in sources_by_key]
+    course_sources.sort(key=lambda s: int(own[s["key"]].get("position", 0)))
+    course_dir = repo / "courses" / course_id
+    _write_json(course_dir / "sources" / "playlist.json", course_sources)
+    course_meta = course_dir / "course.json"
+    if not course_meta.is_file():
+        _write_json(course_meta, {"schema_version": 1, "id": course_id, "playlist_url": playlist_url})
+    return course_sources
 
 
 def _find_srt(proj: Path, video_id: str) -> Path | None:
@@ -219,9 +379,25 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
     entries = manifest["videos"]
     merged = _merge_playlist(repo, entries, playlist_url, config)
     by_id = {e["id"]: e for e in merged}
-    videos_dir = repo / "distillations" / "videos"
-    videos_dir.mkdir(parents=True, exist_ok=True)
-    written = skipped = 0
+    course_id = _course_id(config)
+    if course_id is not None:
+        course_dir = repo / "courses" / course_id
+        lessons_dir = course_dir / "lessons"
+        map_path = course_dir / "README.md"
+        practices_path = course_dir / "knowledge" / "practices.md"
+        glossary_path = course_dir / "knowledge" / "glossary.md"
+        lessons_link_prefix = "lessons"
+        notes_link_prefix = "courses/" + course_id + "/lessons"
+    else:
+        course_dir = None
+        lessons_dir = repo / "distillations" / "videos"
+        map_path = repo / "distillations" / "course-map.md"
+        practices_path = repo / "distillations" / "practices.md"
+        glossary_path = repo / "distillations" / "glossary.md"
+        lessons_link_prefix = "videos"
+        notes_link_prefix = "distillations/videos"
+    lessons_dir.mkdir(parents=True, exist_ok=True)
+    written = skipped = preserved_human = 0
     rows_map: list[tuple[int, str, str, str, str]] = []
     for n, video in enumerate(entries, 1):
         vid = video["id"]
@@ -233,13 +409,21 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
         ddir = _distilled_dir(proj, vid)
         if ddir is None:
             continue
+        _validate_source_id(vid)
         srt_hash = hashlib.sha256(srt_path.read_bytes()).hexdigest()
-        fname = f"{vid.lower()}.md"
+        fname = _note_filename(vid)
         rows_map.append((n, topic, video["title"], fname, vid))
-        note_path = videos_dir / fname
-        if note_path.is_file() and srt_hash in note_path.read_text(encoding="utf-8"):
-            skipped += 1
-            continue
+        note_path = lessons_dir / fname
+        if note_path.is_file():
+            existing_note = note_path.read_text(encoding="utf-8")
+            if HUMAN_EDITED_MARKER in existing_note:
+                # Human-reviewed content is never silently overwritten (W3-9).
+                preserved_human += 1
+                skipped += 1
+                continue
+            if srt_hash in existing_note:
+                skipped += 1
+                continue
         seg = _read_json(ddir / "segments.json")
         cit = _read_json(ddir / "citations.json")
         text = _note_text(by_id[vid], topic, docs, srt_path, srt_hash, seg["records"],
@@ -255,14 +439,14 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
     observations = cfg.get("observations_by_video", {})
     for n, topic, title, fname, vid in rows_map:
         obs = observations.get(vid) or f"Title-derived focus: {title.split('|')[0].strip()}"
-        cmap.append(f"| {n:02d} | [{topic}](videos/{fname}) | {_esc(obs)} | Metadata verified; captions distilled, notes pending |")
+        cmap.append(f"| {n:02d} | [{topic}]({lessons_link_prefix}/{fname}) | {_esc(obs)} | Metadata verified; captions distilled, notes pending |")
     cmap += [""]
     if cfg.get("code_observations_md"):
         cmap += ["## Code-derived architecture observations", "", cfg["code_observations_md"], ""]
     cmap += ["## Not yet supported", "",
-             "Human-verified transcript claims. Per-video notes in `distillations/videos/` are automated first-pass distillations: timestamps and excerpts come from fetched captions, confidence is medium, and verification is pending a human reviewer.", ""]
-    (repo / "distillations" / "course-map.md").write_text("\n".join(cmap), encoding="utf-8")
-    practices_path = repo / "distillations" / "practices.md"
+             f"Human-verified transcript claims. Per-video notes in `{notes_link_prefix}/` are automated first-pass distillations: timestamps and excerpts come from fetched captions, confidence is medium, and verification is pending a human reviewer.", ""]
+    map_path.parent.mkdir(parents=True, exist_ok=True)
+    map_path.write_text("\n".join(cmap), encoding="utf-8")
     extra_practices = cfg.get("extra_practices", [])
     if practices_path.is_file() and extra_practices:
         practices = practices_path.read_text(encoding="utf-8")
@@ -274,12 +458,32 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
             )
             practices = practices.replace(marker, "\n" + add + marker)
             practices_path.write_text(practices, encoding="utf-8")
-    glossary_path = repo / "distillations" / "glossary.md"
     glossary_md = cfg.get("glossary_md") or "# Glossary\n\nNo curated terms yet.\n"
-    if not glossary_path.is_file() or glossary_path.read_text(encoding="utf-8") != glossary_md:
+    glossary_human = glossary_path.is_file() and HUMAN_EDITED_MARKER in glossary_path.read_text(encoding="utf-8")
+    if not glossary_human and (not glossary_path.is_file() or glossary_path.read_text(encoding="utf-8") != glossary_md):
+        glossary_path.parent.mkdir(parents=True, exist_ok=True)
         glossary_path.write_text(glossary_md, encoding="utf-8")
+    if course_id is not None and course_dir is not None:
+        _write_json(course_dir / "progress.json", {
+            "schema_version": 1,
+            "course_id": course_id,
+            "retrieval_date": retrieval_date,
+            "entries": len(merged),
+            "notes_written": written,
+            "notes_skipped": skipped,
+            "notes_preserved_human": preserved_human,
+        })
+        index_path = repo / "knowledge" / "INDEX.md"
+        link_line = f"- [{course_id}](courses/{course_id}/README.md): lessons, practices and glossary under `courses/{course_id}/`."
+        if index_path.is_file():
+            index_text = index_path.read_text(encoding="utf-8")
+            if f"[{course_id}](" not in index_text:
+                index_path.write_text(index_text.rstrip() + "\n" + link_line + "\n", encoding="utf-8")
+        else:
+            index_path.parent.mkdir(parents=True, exist_ok=True)
+            index_path.write_text("# Knowledge index\n\n" + link_line + "\n", encoding="utf-8")
     readme_path = repo / "README.md"
-    if readme_path.is_file():
+    if course_id is None and readme_path.is_file():
         readme = readme_path.read_text(encoding="utf-8")
         total = str(len(merged))
         readme = re.sub(r"\d+ verified playlist entries", f"{total} verified playlist entries", readme)
@@ -292,7 +496,8 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
                 "- `distillations/videos/`: per-video distillation notes from the template (fetched captions, pending human verification).\n- `distillations/glossary.md`: course terminology verified against official docs.\n- `distillations/practices.md`:",
             )
         readme_path.write_text(readme, encoding="utf-8")
-    return {"entries": len(merged), "notes_written": written, "notes_skipped": skipped}
+    return {"entries": len(merged), "notes_written": written, "notes_skipped": skipped,
+            "notes_preserved_human": preserved_human}
 
 
 def fetch_entries(playlist_url: str) -> list[dict]:
@@ -400,8 +605,8 @@ def _transcribe_audio(audio_path: Path, srt_path: Path, language: str | None = N
     # faster-whisper adapter as a subprocess; WhisperX alignment stays an
     # adapter-level upgrade, not a second code path here.
     model_name = os.environ.get("COURSE_ASR_MODEL", "small")
-    script = Path(__file__).resolve().parent.parent / "scripts" / "faster_whisper_adapter.py"
-    cmd = [sys.executable, str(script), "--model", model_name, "--device", "cpu", "--compute-type", "int8"]
+    # Module form: works from an installed wheel, not only a repo checkout.
+    cmd = [sys.executable, "-m", "media_distill.asr_adapter", "--model", model_name, "--device", "cpu", "--compute-type", "int8"]
     if language:
         cmd += ["--language", language]
     json_path = srt_path.with_suffix("").with_suffix(".json")

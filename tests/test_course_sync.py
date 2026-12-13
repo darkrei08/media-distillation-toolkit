@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from media_distill.cli import main as cli_main
-from media_distill.course_sync import generate_docs, main as course_sync_main, topic_for
+from media_distill.course_sync import _note_filename, generate_docs, main as course_sync_main, topic_for
 
 SRT = (
     "1\n"
@@ -98,7 +98,7 @@ class GenerateDocsTests(unittest.TestCase):
 
             notes = sorted((repo / "distillations" / "videos").glob("*.md"))
             self.assertEqual(len(notes), 2)
-            self.assertEqual(notes[0].name, f"{V1.lower()}.md")
+            self.assertEqual(notes[0].name, _note_filename(V1))
             digest = hashlib.sha256(SRT.encode("utf-8")).hexdigest()
             self.assertIn(digest, notes[0].read_text(encoding="utf-8"))
             self.assertIn("2 verified playlist entries", (repo / "README.md").read_text(encoding="utf-8"))
@@ -230,7 +230,7 @@ class AsrFallbackTests(unittest.TestCase):
 
             with mock.patch("media_distill.course_sync.transcribe_audio", side_effect=fake_adapter):
                 cs._transcribe_audio(audio, target, language="it")
-            self.assertTrue(any("faster_whisper_adapter.py" in p for p in seen["cmd"]))
+            self.assertIn("media_distill.asr_adapter", seen["cmd"])
             self.assertIn("--language", seen["cmd"])
             text = target.read_text(encoding="utf-8")
             self.assertIn("00:00:00,000 --> 00:00:01,500", text)
@@ -299,7 +299,7 @@ class CatalogIntegrityTests(unittest.TestCase):
             self.assertEqual(by_id[V1]["state"], "distilled")
             self.assertEqual(by_id[V2]["state"], "pending_transcription")
             notes = sorted((repo / "distillations" / "videos").glob("*.md"))
-            self.assertEqual([n.name for n in notes], [f"{V1.lower()}.md"])
+            self.assertEqual([n.name for n in notes], [_note_filename(V1)])
 
     def test_failed_run_does_not_regenerate_docs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -350,7 +350,7 @@ class CatalogIntegrityTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             by_id = {e["id"]: e for e in self._catalog(repo)}
             self.assertEqual(by_id[V1]["transcript_origin"], "asr")
-            note = (repo / "distillations" / "videos" / f"{V1.lower()}.md").read_text(encoding="utf-8")
+            note = (repo / "distillations" / "videos" / _note_filename(V1)).read_text(encoding="utf-8")
             self.assertIn("NOT creator captions", note)
             self.assertIn("asr", note)
 

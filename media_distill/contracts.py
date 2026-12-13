@@ -8,9 +8,12 @@ many courses and be processed once per content/configuration fingerprint.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 
 SCHEMA_VERSION = 1
+RENDERER_VERSION = "course-notes-2"
 
 PLATFORMS = frozenset({"youtube", "vimeo", "local"})
 
@@ -42,10 +45,21 @@ EVIDENCE_KINDS = frozenset({
     "captions",
     "asr",
     "visual",
+    "visual-frame",
+    "contact-sheet",
+    "ocr",
     "repository_code",
     "official_docs",
     "inference",
 })
+
+# Evidence kinds that are source material created by/from the creator
+# (captions, ASR of their audio, their on-screen frames/OCR). Official docs
+# and repository code can support a *documentation* attribution, never a
+# creator attribution on their own.
+CREATOR_SOURCE_KINDS = frozenset({"spoken", "captions", "asr", "visual", "visual-frame", "ocr"})
+DOCUMENTATION_KINDS = frozenset({"official_docs", "repository_code"})
+VERIFICATION_STATUSES = frozenset({"unverified", "pending", "verified", "rejected"})
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
@@ -104,7 +118,10 @@ def validate_source_entry(entry: object) -> list[str]:
     origin = entry.get("transcript_origin", "none")
     if origin not in TRANSCRIPT_ORIGINS:
         errors.append("unknown_transcript_origin")
-    if origin != "none" and entry["state"] in ("discovered", "pending_transcription"):
+    # Attempt state may regress (pending/failed) while last-successful
+    # artifact fields are preserved; that pairing is valid only when a
+    # last-successful hash is recorded.
+    if origin != "none" and entry["state"] in ("discovered", "pending_transcription") and not entry.get("last_success_transcript_hash"):
         errors.append("origin_without_transcript")
     for field in ("transcript_hash", "artifact_hash"):
         value = entry.get(field)
@@ -161,14 +178,58 @@ def validate_course(course: object) -> list[str]:
     return errors
 
 
+def processing_fingerprint(*, source_key: str, artifact_hash: str = "", language: str = "",
+                         asr_model: str = "", origin: str = "", config_fingerprint: str = "",
+                         adapter_version: str = "", renderer_version: str = RENDERER_VERSION,
+                         schema_version: int = SCHEMA_VERSION) -> str:
+    """Full SHA-256 over every input that changes processing output."""
+    payload = {
+        "source_key": source_key,
+        "artifact_hash": artifact_hash,
+        "language": language,
+        "asr_model": asr_model,
+        "origin": origin,
+        "config_fingerprint": config_fingerprint,
+        "adapter_version": adapter_version,
+        "renderer_version": renderer_version,
+        "schema_version": schema_version,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _int_ms(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def validate_evidence(evidence: object) -> list[str]:
     if not isinstance(evidence, dict):
         return ["evidence_not_object"]
     errors: list[str] = []
     _require_str(errors, evidence, "source_key")
+    if isinstance(evidence.get("source_key"), str) and ":" not in evidence["source_key"]:
+        errors.append("invalid_source_key")
+    if evidence.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
+        errors.append("unsupported_schema_version")
+    evidence_id = evidence.get("evidence_id")
+    if evidence_id is not None and not (isinstance(evidence_id, str) and _HASH.match(evidence_id)):
+        errors.append("invalid_evidence_id")
     kind = evidence.get("kind")
     if kind not in EVIDENCE_KINDS:
         errors.append("unknown_evidence_kind")
+    for field in ("start_ms", "end_ms"):
+        if field in evidence and evidence[field] is not None and not _int_ms(evidence[field]):
+            errors.append(f"invalid_{field}")
+    start, end = evidence.get("start_ms"), evidence.get("end_ms")
+    if _int_ms(start) and _int_ms(end) and end < start:
+        errors.append("end_before_start")
+    artifact_hash = evidence.get("artifact_sha256")
+    if artifact_hash is not None and not (isinstance(artifact_hash, str) and _HASH.match(artifact_hash)):
+        errors.append("invalid_artifact_sha256")
+    status = evidence.get("verification_status")
+    if status is not None and status not in VERIFICATION_STATUSES:
+        errors.append("unknown_verification_status")
+    if status == "verified" and not (isinstance(artifact_hash, str) and _HASH.match(artifact_hash)):
+        errors.append("verified_without_artifact_hash")
     return errors
 
 
@@ -194,12 +255,16 @@ def validate_claim(claim: object, evidence_index: dict) -> list[str]:
         if entry is None:
             errors.append(f"unknown_evidence:{cid}")
         else:
+            if validate_evidence(entry):
+                errors.append(f"invalid_evidence:{cid}")
             cited_kinds.append(str(entry.get("kind")))
     attribution = claim.get("attribution", "creator")
     if attribution not in CLAIM_ATTRIBUTIONS:
         errors.append("unknown_attribution")
     elif attribution == "inference" and claim.get("inference") is not True:
         errors.append("inference_flag_required")
-    elif attribution == "creator" and cited_kinds and all(k == "inference" for k in cited_kinds):
+    elif attribution == "creator" and cited_kinds and not any(k in CREATOR_SOURCE_KINDS for k in cited_kinds):
         errors.append("creator_attribution_without_source")
+    elif attribution == "documentation" and cited_kinds and not any(k in DOCUMENTATION_KINDS for k in cited_kinds):
+        errors.append("documentation_without_documentation_source")
     return errors

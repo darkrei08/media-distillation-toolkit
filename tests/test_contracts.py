@@ -89,8 +89,9 @@ class ClaimValidationTests(unittest.TestCase):
 
         self.validate_claim = validate_claim
         self.index = {
-            "ev-spoken": {"kind": "spoken"},
-            "ev-inference": {"kind": "inference"},
+            "ev-spoken": {"kind": "spoken", "source_key": "youtube:VIDONE12345", "schema_version": 1},
+            "ev-inference": {"kind": "inference", "source_key": "youtube:VIDONE12345", "schema_version": 1},
+            "ev-docs": {"kind": "official_docs", "source_key": "youtube:VIDONE12345", "schema_version": 1},
         }
 
     def test_creator_claim_with_source_passes(self) -> None:
@@ -114,6 +115,22 @@ class ClaimValidationTests(unittest.TestCase):
     def test_missing_evidence_fails(self) -> None:
         claim = {"text": "x", "attribution": "creator"}
         self.assertIn("missing_evidence_ids", self.validate_claim(claim, self.index))
+
+
+
+
+    def test_creator_claim_on_docs_only_fails(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["ev-docs"], "attribution": "creator"}
+        self.assertIn("creator_attribution_without_source", self.validate_claim(claim, self.index))
+
+    def test_documentation_claim_on_spoken_only_fails(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["ev-spoken"], "attribution": "documentation"}
+        self.assertIn("documentation_without_documentation_source", self.validate_claim(claim, self.index))
+
+    def test_structurally_invalid_evidence_fails_claim(self) -> None:
+        self.index["bad"] = {"kind": "spoken"}
+        claim = {"text": "x", "evidence_ids": ["bad"], "attribution": "creator"}
+        self.assertIn("invalid_evidence:bad", self.validate_claim(claim, self.index))
 
 
 if __name__ == "__main__":
