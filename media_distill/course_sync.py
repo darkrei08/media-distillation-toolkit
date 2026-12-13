@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -332,6 +333,17 @@ _YT_CLIENT_ATTEMPTS = (
 )
 
 
+def _client_attempts() -> tuple[list[str], ...]:
+    # Authenticated cookies (when CI provides them) beat the bot wall on
+    # datacenter IPs; alternate clients remain as unauthenticated fallbacks.
+    attempts: list[list[str]] = []
+    cookies_path = os.environ.get("COURSE_COOKIES_PATH")
+    if cookies_path:
+        attempts.append(["--cookies", cookies_path])
+    attempts.extend(_YT_CLIENT_ATTEMPTS)
+    return tuple(attempts)
+
+
 def _yt_dlp(args: list[str], timeout: int) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(["yt-dlp", *args], capture_output=True, text=True, timeout=timeout, check=False)
@@ -349,7 +361,7 @@ def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     base = ["--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json",
             "--sub-langs", "it.*|en.*", "--sub-format", "srt", "-o", str(dest_dir / "%(id)s.%(ext)s")]
-    for extra in _YT_CLIENT_ATTEMPTS:
+    for extra in _client_attempts():
         proc = _yt_dlp([*base, *extra, entry["url"]], timeout=600)
         if proc is None:
             continue
@@ -386,7 +398,7 @@ def _transcribe_audio(audio_path: Path, srt_path: Path) -> None:
 def fetch_audio(entry: dict, dest_dir: Path) -> Path | None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     base = ["-x", "--audio-format", "m4a", "-o", str(dest_dir / "%(id)s.%(ext)s")]
-    for extra in _YT_CLIENT_ATTEMPTS:
+    for extra in _client_attempts():
         proc = _yt_dlp([*base, *extra, entry["url"]], timeout=1800)
         if proc is None:
             continue

@@ -162,6 +162,28 @@ class GateTests(unittest.TestCase):
 
 
 class AsrFallbackTests(unittest.TestCase):
+    def test_fetch_subs_uses_cookies_first_when_configured(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            entry = {"id": V1, "title": "t", "url": f"https://www.youtube.com/watch?v={V1}"}
+            seen: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                seen.append(cmd)
+                (dest / f"{V1}.it.srt").write_text(SRT, encoding="utf-8")
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            from media_distill import course_sync as cs
+
+            with mock.patch.dict(os.environ, {"COURSE_COOKIES_PATH": "/tmp/cookies.txt"}), \
+                mock.patch("media_distill.course_sync.subprocess.run", side_effect=fake_run):
+                got = cs.fetch_subs(entry, dest)
+            self.assertEqual(got, dest / f"{V1}.it.srt")
+            self.assertIn("--cookies", seen[0])
+            self.assertEqual(seen[0][seen[0].index("--cookies") + 1], "/tmp/cookies.txt")
+
     def test_fetch_subs_falls_back_to_android_client(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
