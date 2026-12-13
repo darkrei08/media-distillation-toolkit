@@ -1,0 +1,17 @@
+services:
+  pocket-proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - /root/pocket-id-certs/herdr.tail624b7.ts.net.crt:/certs/tls.crt:ro
+      - /root/pocket-id-certs/herdr.tail624b7.ts.net.key:/certs/tls.key:ro
+      - /root/git/personale/media-distillation-toolkit/.worktrees/media-main-integration/deploy/pocket-id/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      shared:
+        aliases:
+          - herdr.tail624b7.ts.net
+
+networks:
+  shared:
+    external: true
+    name: media-distill_default

@@ -16,3 +16,9 @@ artifacts/
 *.mp4
 *.wav
 *.m4a
+data/
+
+# Pinchflat runtime: local state and secrets, never commit
+deploy/pinchflat-runtime/
+
+deploy/pocket-id/.env

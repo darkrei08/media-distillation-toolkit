@@ -15,7 +15,7 @@ This is a practical shortlist, not a benchmark. Model support, language coverage
 
 ## Practical recommendation
 
-1. Start with faster-whisper and `large-v3` or `large-v3-turbo` as the comparison baseline.
+1. Start with the repository's optional external faster-whisper adapter and `large-v3` or `large-v3-turbo` as the comparison baseline. The base toolkit remains dependency-free and validates the adapter's transcript contract.
 2. Test Parakeet TDT v3 next when a CUDA/NeMo environment is available and European-language coverage with timestamps is attractive.
 3. If speaker labels are required, use Parakeet plus a separate diarization model, or use WhisperX with its alignment and diarization components. **TDT does not mean diarization.** Speaker labels require a separate speaker-attribution step.
 4. Evaluate FunASR, SenseVoice, Paraformer, Qwen-family, or MOSS options only against the actual workload: Italian accents, code-switching, overlapping speakers, long pauses, timestamps, and privacy constraints.
@@ -26,4 +26,4 @@ This is a practical shortlist, not a benchmark. Model support, language coverage
 - Read the exact model card for the checkpoint, not only the framework README.
 - Confirm whether model weights, code, alignment models, and diarization models have compatible terms.
 - For WhisperX diarization, follow the current [pyannote.audio documentation](https://github.com/pyannote/pyannote-audio) and its model access instructions; do not place a token in a repository or transcript.
-- Treat external model links as references to re-check at installation time. This repository does not download models or call providers automatically.
+- Treat external model links as references to re-check at installation time. This repository does not download models or call providers automatically; the optional runtime adapter is invoked only by an explicit command.

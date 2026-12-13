@@ -1,0 +1,21 @@
+services:
+  pinchflat-ngx:
+    # Pinchflat-NGX release 2026.11.2, pinned by the multi-platform image index digest.
+    image: ghcr.io/thebadfella/pinchflat-ngx:2026.11.2@sha256:21ddc10736bd96408f3b64d864faea29dbaf3e8a71e43478c8afdd57292e67df
+    restart: unless-stopped
+    ports:
+      # Loopback only: expose the authenticated UI/API to this host, not the LAN.
+      - "127.0.0.1:${PINCHFLAT_PORT:-8945}:8945"
+    environment:
+      TZ: ${TZ:-Europe/Rome}
+      BASIC_AUTH_USERNAME: ${PINCHFLAT_USERNAME:?set PINCHFLAT_USERNAME}
+      BASIC_AUTH_PASSWORD: ${PINCHFLAT_PASSWORD:?set PINCHFLAT_PASSWORD}
+      # Complete downloads locally, then atomically transfer them to the NAS mount.
+      DOWNLOAD_STAGING_PATH: /staging
+    volumes:
+      # Pinchflat configuration and SQLite state are disposable control-plane data.
+      - ${PINCHFLAT_CONFIG_DIR:?set PINCHFLAT_CONFIG_DIR}:/config
+      # The media corpus stays on the operator-provided TrueNAS/ZFS filesystem mount.
+      - ${TRUENAS_MEDIA_ROOT:?set TRUENAS_MEDIA_ROOT}:/downloads
+      # Staging must be a separate local filesystem from the NAS media root.
+      - ${PINCHFLAT_STAGING_DIR:?set PINCHFLAT_STAGING_DIR}:/staging

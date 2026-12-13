@@ -1,6 +1,6 @@
 # Optional ASR quickstart
 
-These recipes produce local transcript JSON for the dependency-free toolkit. They are separate from the toolkit runtime: none of `faster-whisper`, NeMo, WhisperX, CUDA, or model weights is a package dependency of this repository. When running from this toolkit checkout, use the ignored `artifacts/` directory for generated JSON and Markdown. When running from the course repository, use its ignored `audio/` and `transcripts/` directories instead. Replace every placeholder path and token before running commands.
+These recipes produce local transcript JSON for the dependency-free toolkit. They are separate from the toolkit runtime: none of `faster-whisper`, NeMo, WhisperX, CUDA, or model weights is a package dependency of this repository. When running from this toolkit checkout, use the ignored `artifacts/` directory for generated JSON and Markdown. Replace every placeholder path before running commands. No API key is needed by the toolkit or by the faster-whisper adapter shown here.
 
 ## 1. Normalize audio with ffmpeg
 
@@ -24,9 +24,9 @@ ffmpeg -i "C:\path\to\input-video-or-audio" `
 
 The input must already be available locally. This command does not retrieve a video.
 
-## 2. faster-whisper baseline
+## 2. faster-whisper adapter
 
-Create an isolated environment for the optional backend. `large-v3` is the conservative baseline; change `MODEL_NAME` to `large-v3-turbo` when that trade-off is appropriate for the hardware and accuracy target.
+Create an isolated environment for the optional backend. The adapter script imports `faster-whisper` only when it runs; the toolkit itself remains standard-library-only. The runtime, model availability, and hardware settings are owned by this environment and its upstream documentation.
 
 POSIX shell:
 
@@ -44,39 +44,22 @@ py -m venv .venv-faster-whisper
 py -m pip install faster-whisper
 ```
 
-Run this short transcription snippet from the toolkit checkout. It writes segment timestamps in the JSON shape accepted by `media_distill render`:
+From the toolkit checkout, invoke the dependency-free host with the optional runtime command. The adapter receives `--input` and `--output` from the host:
 
 ```sh
 mkdir -p artifacts
-python3 - <<'PY'
-import json
-from pathlib import Path
-from faster_whisper import WhisperModel
-
-INPUT_AUDIO = Path("audio/video-id-16k-mono.wav")
-OUTPUT_JSON = Path("artifacts/video-id.json")
-MODEL_NAME = "large-v3"  # or "large-v3-turbo"
-
-model = WhisperModel(MODEL_NAME, device="cuda", compute_type="float16")
-segments, info = model.transcribe(
-    str(INPUT_AUDIO),
-    language="it",
-    vad_filter=True,
-)
-result = {
-    "language": info.language,
-    "segments": [
-        {"start": segment.start, "end": segment.end, "text": segment.text.strip()}
-        for segment in segments
-    ],
-}
-OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-OUTPUT_JSON.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-print(f"wrote {OUTPUT_JSON}")
-PY
+python3 -m media_distill transcribe \
+  audio/video-id-16k-mono.wav \
+  --output artifacts/video-id.json \
+  --adapter-command .venv-faster-whisper/bin/python \
+  scripts/faster_whisper_adapter.py --model large-v3 --language it
 ```
 
-For a CPU-only machine, consult the current faster-whisper documentation and choose a compatible `device` and `compute_type`; do not assume the CUDA example is portable to every machine.
+The adapter writes an object shaped like `{"language": "it", "segments": [{"start": 0.0, "end": 1.0, "text": "..."}]}`. The host rejects missing audio, empty audio, unavailable tools, non-zero adapter exits, malformed JSON, and malformed segments. It validates before atomically replacing the output, so a failed run does not erase an existing transcript. The repository does not install, select, download, or cache model weights; check the current faster-whisper documentation for the runtime's model and hardware behavior.
+
+For a CPU-only machine, use the adapter's defaults or consult the current faster-whisper documentation for compatible `--device` and `--compute-type` values. Do not assume a CUDA setup is portable to every machine.
+
+The `transcribe` command is deliberately not a Pinchflat operation. Run `subtitles` first when Pinchflat supplied platform captions; use local ASR only when those captions are absent. The command produces a transcript file and does not update manifest records, queue status, or `unverified`/`stale` state.
 
 ## 3. Optional Parakeet TDT v3 / NeMo path
 

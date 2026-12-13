@@ -1,6 +1,6 @@
 # Media Distillation Toolkit
 
-A dependency-free Python 3.11+ foundation for validating source manifests and turning already-available transcript JSON into deterministic Markdown. It does not download media or call AI providers.
+A dependency-free Python 3.11+ foundation for validating source manifests and turning available transcript JSON into deterministic Markdown. Automatic channel archiving is delegated to one Pinchflat-NGX instance. The toolkit does not bundle a downloader or an ASR model.
 
 ## Architecture
 
@@ -12,11 +12,10 @@ The whole runtime is one CLI with two commands. `validate` reads a manifest JSON
 
 - Python 3.11 or newer.
 - Git, if you are working from a checkout.
-- Optional ASR workflows may need `ffmpeg`, a GPU runtime, and their own isolated environment. Those tools are not toolkit runtime dependencies.
+- Optional Docker Compose and a Pinchflat-NGX deployment for acquisition.
+- Optional local ASR workflows may need `ffmpeg`, a GPU runtime, and their own isolated environment.
 
 ## Quickstart from a checkout
-
-From the repository directory, the toolkit can run without installation:
 
 ```sh
 python3 -m media_distill validate examples/playlist-manifest.json
@@ -39,9 +38,7 @@ py -m media_distill render examples/transcript.json --output artifacts/transcrip
 
 ## Optional editable install
 
-The runtime has no third-party dependencies. An editable install only adds the `micio-distill` console command.
-
-POSIX shell:
+The runtime has no third-party dependencies. An editable install adds the `micio-distill` console command.
 
 ```sh
 python3 -m venv .venv
@@ -51,21 +48,7 @@ micio-distill validate examples/playlist-manifest.json
 micio-distill render examples/transcript.json --output artifacts/transcript.md
 ```
 
-PowerShell:
-
-```powershell
-py -m venv .venv
-. .venv\Scripts\Activate.ps1
-py -m pip install -e .
-micio-distill validate examples/playlist-manifest.json
-micio-distill render examples/transcript.json --output artifacts/transcript.md
-```
-
-If PowerShell blocks activation, use the checkout commands above or follow the local execution-policy rules for your machine; do not change a system policy just for this toolkit.
-
 ## Check the toolkit
-
-Run the standard-library test suite, validate the example manifest, and render the example transcript:
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -74,36 +57,113 @@ mkdir -p artifacts
 python3 -m media_distill render examples/transcript.json --output artifacts/transcript.md
 ```
 
-The equivalent installed-command checks are:
+## Pinchflat-NGX acquisition on TrueNAS
+
+Pinchflat-NGX is the single acquisition owner for automatic channel, playlist, and video archiving. Its GUI remains the place to configure media profiles, cookies, subscriptions, and source policies. The toolkit only calls the documented management API and reconciles the resulting files.
+
+The deployment keeps control-plane state separate from the media corpus:
+
+- `/config` contains Pinchflat settings and database state.
+- `/downloads` is an operator-provided TrueNAS/ZFS filesystem mount and is the human-browsable media library.
+- `/staging` is an operator-provided local filesystem used for temporary downloads before transfer to the NAS.
+
+Set absolute host paths and credentials in the shell or an ignored Compose `.env` file. Never commit them:
 
 ```sh
-python -m unittest discover -s tests -v
-micio-distill validate examples/playlist-manifest.json
-micio-distill render examples/transcript.json --output artifacts/transcript.md
+export PINCHFLAT_CONFIG_DIR=/var/lib/pinchflat-ngx
+export TRUENAS_MEDIA_ROOT=/mnt/truenas/media
+export PINCHFLAT_STAGING_DIR=/var/tmp/pinchflat-ngx-staging
+export PINCHFLAT_USERNAME=operator
+export PINCHFLAT_PASSWORD='replace-me'
+export PINCHFLAT_MEDIA_PROFILE_ID=1
+
+mkdir -p "$PINCHFLAT_CONFIG_DIR" "$PINCHFLAT_STAGING_DIR" "$TRUENAS_MEDIA_ROOT"
+docker compose -f deploy/compose.yaml config --services
+docker compose -f deploy/compose.yaml up -d
 ```
 
-## Input formats
+Open <http://127.0.0.1:8945/> after the container is healthy. The port is loopback-only and Basic Auth is enabled. The image is pinned to release `2026.11.2` and its multi-platform digest.
+
+Enqueue sources from the toolkit or use the Pinchflat GUI. The rights
+gate applies to both routes: validate the WF-10 gate record before
+enqueueing anywhere (GUI included). CLI enqueue and retry enforce it
+and deny by default:
+
+```sh
+micio-distill gate path/to/gate.json
+micio-distill enqueue --gate path/to/gate.json \
+  'https://www.youtube.com/@channel' \
+  'https://www.youtube.com/playlist?list=PLAYLIST_ID'
+```
+
+Reconcile Pinchflat's state with a manifest and verify that every reported artifact exists below the TrueNAS media root:
+
+```sh
+micio-distill reconcile examples/playlist-manifest.json \
+  --media-root "$TRUENAS_MEDIA_ROOT" \
+  --output artifacts/playlist-manifest.reconciled.json
+```
+
+A failed item remains in the manifest as `stale` with `queue_error`; it can be retried through Pinchflat's GUI or the API-backed command:
+
+```sh
+micio-distill retry MEDIA_ID --gate path/to/gate.json
+```
+
+The client uses these environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `PINCHFLAT_URL` | Pinchflat base URL, default `http://127.0.0.1:8945` |
+| `PINCHFLAT_USERNAME` / `PINCHFLAT_PASSWORD` | Basic Auth credentials |
+| `PINCHFLAT_MEDIA_PROFILE_ID` | Profile used when creating sources |
+| `TRUENAS_MEDIA_ROOT` | Default TrueNAS host media root for `reconcile`; canonical name used by Compose |
+| `PINCHFLAT_MEDIA_ROOT` | Backward-compatible default host media root for `reconcile` |
+
+The API surface is intentionally narrow: create a source with `POST /sources`, read media with `GET /api/media`, inspect one item with `GET /api/media/:id`, and force a retry with `POST /api/media/:id/actions/download`. Pinchflat remains the owner of download status and file paths. The manifest remains the owner of corpus membership, transcript provenance, checksums, and retention decisions.
+
+See [`docs/pinchflat-fetch-lane.md`](docs/pinchflat-fetch-lane.md) for the ownership and reconciliation contract.
+
+## Pocket ID SSO (OIDC) and PostgreSQL
+
+Pinchflat-NGX login uses Pocket ID (OIDC, passkey) instead of local
+accounts. Pocket ID currently stores its state in PostgreSQL
+(`pocket-db` service, `pocketid` database) behind a Caddy TLS proxy
+for container-side discovery; Pinchflat was migrated from SQLite to
+the PostgreSQL image build (`2026.11.2-postgres`) with the in-app
+`/postgres_migration` transfer, keeping the SQLite config as a
+timestamped backup under the ignored runtime directory. LAN entry is
+`http://192.168.87.15:8946`; Pocket ID itself is reached over HTTPS
+at `https://herdr.tail624b7.ts.net:8948`. Setup, required env keys,
+certificate renewal, and rollback are documented in
+[deploy/pocket-id/README.md](deploy/pocket-id/README.md).
+
+## Input formats and transcription boundary
 
 A manifest is an object with a valid HTTP(S) `source_url` and a non-empty `videos` array. Each video requires a unique `id`, a non-empty `title`, and a valid HTTP(S) `url`. A transcript is either a segment array or an object containing `segments`; each segment requires `text` and may contain `timestamp` or `start`, plus `speaker`.
 
-For local ASR recipes and backend trade-offs, see [`docs/quickstart-asr.md`](docs/quickstart-asr.md) and [`docs/asr-backends.md`](docs/asr-backends.md). Those recipes use optional environments outside the toolkit package.
+Pinchflat subtitles are preferred over ASR. The `subtitles` subcommand converts WebVTT or SRT files into transcript JSON:
 
-## Intended staged pipeline
+```sh
+micio-distill subtitles "$TRUENAS_MEDIA_ROOT/Shows/video.it.vtt" --output artifacts/video.json
+micio-distill render artifacts/video.json --output artifacts/video.md
+```
 
-1. **Official metadata**: record playlist and video metadata from an official feed or API, retaining source URLs and IDs.
-2. **Captions when available**: prefer creator-provided or platform-provided captions and retain their provenance.
-3. **Local fallback**: when permitted and available, use local `yt-dlp` and `ffmpeg`, then local Whisper transcription. Downloading and transcription are intentionally not implemented here.
-4. **Optional adapters**: add explicit, opt-in Anthropic, OpenAI, or Ollama adapters later. Provider calls are not implemented here.
-5. **Provenance**: attach source, retrieval time, tool/model, input hash, and timestamp ranges to every derived note.
-6. **Caching**: cache immutable inputs and intermediate results by content hash; never commit private media or transcripts.
-7. **Resumability**: write small checkpoints so a failed run can resume without repeating completed stages.
-8. **Human verification**: mark claims as pending until a person checks the source and relevant timestamps.
+If platform subtitles are absent, run the optional external local-ASR adapter explicitly. This example uses the repository's faster-whisper adapter in a separate runtime environment:
 
-The toolkit currently implements only manifest validation and Markdown rendering. There is no server to start yet, no automatic downloading, and no automatic provider or model calls.
+```sh
+micio-distill transcribe audio/video-id-16k-mono.wav \
+  --output artifacts/video-id.json \
+  --adapter-command .venv-faster-whisper/bin/python \
+  scripts/faster_whisper_adapter.py --model large-v3 --language it
+micio-distill render artifacts/video-id.json --output artifacts/video-id.md
+```
+
+The adapter command receives `--input PATH --output PATH` and must write a JSON object with timestamped `segments` (`start`, `text`, and optional `end`, `speaker`, or `language`). The host validates the result and replaces the output atomically; failed, missing, or malformed adapter runs leave an existing output unchanged. It never calls Pinchflat or changes manifest record states, so platform subtitles remain the first route and Pinchflat remains the acquisition owner. The toolkit never silently falls back to a remote model. See [`docs/quickstart-asr.md`](docs/quickstart-asr.md) and [`docs/asr-backends.md`](docs/asr-backends.md).
 
 ## Development
 
-The tests use only the Python standard library:
+Tests use only the Python standard library:
 
 ```sh
 python3 -m unittest discover -s tests -v
