@@ -81,5 +81,40 @@ class MembershipCreatorCourseTests(unittest.TestCase):
         )
 
 
+
+
+class ClaimValidationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from media_distill.contracts import validate_claim
+
+        self.validate_claim = validate_claim
+        self.index = {
+            "ev-spoken": {"kind": "spoken"},
+            "ev-inference": {"kind": "inference"},
+        }
+
+    def test_creator_claim_with_source_passes(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["ev-spoken"], "attribution": "creator"}
+        self.assertEqual(self.validate_claim(claim, self.index), [])
+
+    def test_creator_claim_on_inference_only_fails(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["ev-inference"], "attribution": "creator"}
+        self.assertIn("creator_attribution_without_source", self.validate_claim(claim, self.index))
+
+    def test_inference_claim_requires_flag(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["ev-inference"], "attribution": "inference"}
+        self.assertIn("inference_flag_required", self.validate_claim(claim, self.index))
+        claim["inference"] = True
+        self.assertEqual(self.validate_claim(claim, self.index), [])
+
+    def test_unknown_evidence_fails(self) -> None:
+        claim = {"text": "x", "evidence_ids": ["nope"], "attribution": "creator"}
+        self.assertIn("unknown_evidence:nope", self.validate_claim(claim, self.index))
+
+    def test_missing_evidence_fails(self) -> None:
+        claim = {"text": "x", "attribution": "creator"}
+        self.assertIn("missing_evidence_ids", self.validate_claim(claim, self.index))
+
+
 if __name__ == "__main__":
     unittest.main()

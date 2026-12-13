@@ -170,3 +170,36 @@ def validate_evidence(evidence: object) -> list[str]:
     if kind not in EVIDENCE_KINDS:
         errors.append("unknown_evidence_kind")
     return errors
+
+
+CLAIM_ATTRIBUTIONS = frozenset({"creator", "inference", "documentation", "source"})
+
+
+def validate_claim(claim: object, evidence_index: dict) -> list[str]:
+    """A claim must cite evidence; inference must never masquerade as creator."""
+    if not isinstance(claim, dict):
+        return ["claim_not_object"]
+    errors: list[str] = []
+    _require_str(errors, claim, "text")
+    ids = claim.get("evidence_ids")
+    if not isinstance(ids, list) or not ids:
+        errors.append("missing_evidence_ids")
+        ids = []
+    cited_kinds: list[str] = []
+    for cid in ids:
+        if not isinstance(cid, str) or not cid:
+            errors.append("invalid_evidence_id")
+            continue
+        entry = evidence_index.get(cid)
+        if entry is None:
+            errors.append(f"unknown_evidence:{cid}")
+        else:
+            cited_kinds.append(str(entry.get("kind")))
+    attribution = claim.get("attribution", "creator")
+    if attribution not in CLAIM_ATTRIBUTIONS:
+        errors.append("unknown_attribution")
+    elif attribution == "inference" and claim.get("inference") is not True:
+        errors.append("inference_flag_required")
+    elif attribution == "creator" and cited_kinds and all(k == "inference" for k in cited_kinds):
+        errors.append("creator_attribution_without_source")
+    return errors
