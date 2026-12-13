@@ -86,7 +86,7 @@ class GenerateDocsTests(unittest.TestCase):
 
             notes = sorted((repo / "distillations" / "videos").glob("*.md"))
             self.assertEqual(len(notes), 2)
-            self.assertTrue(notes[0].name.startswith("01-foundations-architecture"))
+            self.assertEqual(notes[0].name, f"{V1.lower()}.md")
             digest = hashlib.sha256(SRT.encode("utf-8")).hexdigest()
             self.assertIn(digest, notes[0].read_text(encoding="utf-8"))
             self.assertIn("2 verified playlist entries", (repo / "README.md").read_text(encoding="utf-8"))
@@ -243,6 +243,153 @@ class AsrFallbackTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             notes = sorted((repo / "distillations" / "videos").glob("*.md"))
             self.assertEqual(len(notes), 1)
+
+
+class CatalogIntegrityTests(unittest.TestCase):
+    def _catalog(self, repo: Path) -> list[dict]:
+        return json.loads((repo / "sources" / "playlist.json").read_text(encoding="utf-8"))
+
+    def test_partial_acquisition_keeps_all_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _repo(root)
+            gate = _gate_file(root)
+            entries = [
+                {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"},
+                {"id": V2, "title": "Nested Task resources", "url": f"https://www.youtube.com/watch?v={V2}"},
+            ]
+
+            def fake_subs(entry, dest):
+                if entry["id"] == V1:
+                    path = dest / f"{V1}.it.srt"
+                    path.write_text(SRT, encoding="utf-8")
+                    return path
+                return None
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=entries), \
+                mock.patch("media_distill.course_sync.fetch_subs", side_effect=fake_subs), \
+                mock.patch("media_distill.course_sync.fetch_audio", return_value=None):
+                rc = course_sync_main([
+                    "--repo", str(repo), "--gate", str(gate),
+                    "--playlist", "https://www.youtube.com/playlist?list=PLtest",
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 0)
+            catalog = self._catalog(repo)
+            self.assertEqual([e["id"] for e in catalog], [V1, V2])
+            by_id = {e["id"]: e for e in catalog}
+            self.assertEqual(by_id[V1]["transcript_origin"], "downloaded")
+            self.assertEqual(by_id[V1]["state"], "distilled")
+            self.assertEqual(by_id[V2]["state"], "pending_transcription")
+            notes = sorted((repo / "distillations" / "videos").glob("*.md"))
+            self.assertEqual([n.name for n in notes], [f"{V1.lower()}.md"])
+
+    def test_failed_run_does_not_regenerate_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _repo(root)
+            (repo / "distillations" / "course-map.md").write_text("SENTINEL\n", encoding="utf-8")
+            gate = _gate_file(root)
+            entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
+
+            def fake_subs(entry_, dest):
+                path = dest / f"{V1}.it.srt"
+                path.write_text(SRT, encoding="utf-8")
+                return path
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
+                mock.patch("media_distill.course_sync.fetch_subs", side_effect=fake_subs), \
+                mock.patch("media_distill.cli.main", return_value=1):
+                rc = course_sync_main([
+                    "--repo", str(repo), "--gate", str(gate),
+                    "--playlist", "https://www.youtube.com/playlist?list=PLtest",
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 1)
+            self.assertEqual(
+                (repo / "distillations" / "course-map.md").read_text(encoding="utf-8"), "SENTINEL\n"
+            )
+            self.assertEqual([e["id"] for e in self._catalog(repo)], [V1])
+
+    def test_asr_provenance_labelled_in_note_and_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _repo(root)
+            gate = _gate_file(root)
+            entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
+
+            def fake_transcribe(audio_path: Path, srt_path: Path) -> None:
+                srt_path.write_text(SRT, encoding="utf-8")
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
+                mock.patch("media_distill.course_sync.fetch_subs", return_value=None), \
+                mock.patch("media_distill.course_sync.fetch_audio", return_value=Path("audio.m4a")), \
+                mock.patch("media_distill.course_sync._transcribe_audio", side_effect=fake_transcribe):
+                rc = course_sync_main([
+                    "--repo", str(repo), "--gate", str(gate),
+                    "--playlist", "https://www.youtube.com/playlist?list=PLtest",
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 0)
+            by_id = {e["id"]: e for e in self._catalog(repo)}
+            self.assertEqual(by_id[V1]["transcript_origin"], "asr")
+            note = (repo / "distillations" / "videos" / f"{V1.lower()}.md").read_text(encoding="utf-8")
+            self.assertIn("NOT creator captions", note)
+            self.assertIn("asr", note)
+
+    def test_publication_not_authorized_skips_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = _repo(root)
+            gate = _gate_file(root, intended_use="internal")
+            entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
+
+            def fake_subs(entry_, dest):
+                path = dest / f"{V1}.it.srt"
+                path.write_text(SRT, encoding="utf-8")
+                return path
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
+                mock.patch("media_distill.course_sync.fetch_subs", side_effect=fake_subs), \
+                mock.patch("media_distill.cli.main", return_value=0):
+                rc = course_sync_main([
+                    "--repo", str(repo), "--gate", str(gate),
+                    "--playlist", "https://www.youtube.com/playlist?list=PLtest",
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 3)
+            self.assertFalse((repo / "distillations" / "course-map.md").exists())
+            self.assertEqual([e["id"] for e in self._catalog(repo)], [V1])
+
+    def test_fetch_subs_skips_existing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            existing = dest / f"{V1}.it.srt"
+            existing.write_text(SRT, encoding="utf-8")
+            from media_distill import course_sync as cs
+
+            with mock.patch("media_distill.course_sync.subprocess.run") as run:
+                got = cs.fetch_subs({"id": V1, "title": "t", "url": "u"}, dest)
+            run.assert_not_called()
+            self.assertEqual(got, existing)
+
+    def test_fetch_entries_uses_cookies_first(self) -> None:
+        import os
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            payload = json.dumps({"entries": [{"id": V1, "title": "T", "webpage_url": "u"}]})
+            return mock.Mock(returncode=0, stdout=payload, stderr="")
+
+        from media_distill import course_sync as cs
+
+        with mock.patch.dict(os.environ, {"COURSE_COOKIES_PATH": "/tmp/cookies.txt"}), \
+            mock.patch("media_distill.course_sync.subprocess.run", side_effect=fake_run):
+            entries = cs.fetch_entries("https://www.youtube.com/playlist?list=PLtest")
+        self.assertEqual(entries[0]["id"], V1)
+        self.assertIn("--cookies", calls[0])
 
 
 if __name__ == "__main__":

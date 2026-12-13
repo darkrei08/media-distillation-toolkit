@@ -19,11 +19,11 @@ import re
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .cli import _error_label, _gate_source_url, _scope_url
+from .contracts import PROCESSING_STAGES, source_entry, validate_source_entry
 from .rights_gate import check_enqueue
 
 PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLHG2hvLRbYZI"
@@ -132,11 +132,6 @@ def _chapters(records: list[dict]) -> list[list[dict]]:
     return out
 
 
-def _slug(text: str) -> str:
-    folded = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
-    return re.sub(r"[^a-z0-9]+", "-", folded).strip("-") or "lesson"
-
-
 def _read_json(path: Path) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -145,26 +140,63 @@ def _write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+_STAGE_RANK = {name: i for i, name in enumerate(PROCESSING_STAGES)}
+
+
+def _catalog_record(record: dict, vid: str) -> dict:
+    rec = dict(record)
+    rec.setdefault("platform", "youtube")
+    rec.setdefault("platform_id", vid)
+    rec.setdefault("key", f"youtube:{vid}")
+    rec.setdefault("state", "discovered")
+    rec.setdefault("transcript_origin", "none")
+    return rec
+
+
 def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str) -> list[dict]:
+    """Union existing catalog with this listing (lossless, MD-04).
+
+    Previously catalogued entries are retained even when absent from the
+    current listing or failed this run; volatile metadata (title/url) and
+    processing state/origin/hashes refresh from the incoming entries.
+    """
     playlist_path = repo / "sources" / "playlist.json"
     existing = _read_json(playlist_path) if playlist_path.is_file() else []
     if not isinstance(existing, list):
         raise ValueError("sources/playlist.json must be a JSON array")
     by_id = {e["id"]: e for e in existing if isinstance(e, dict) and "id" in e}
     merged: list[dict] = []
+    seen: set[str] = set()
     for entry in entries:
-        if entry["id"] in by_id:
-            merged.append(by_id[entry["id"]])
+        vid = entry["id"]
+        seen.add(vid)
+        if vid in by_id:
+            rec = _catalog_record(by_id[vid], vid)
+            rec["title"] = entry.get("title", rec.get("title", vid))
+            rec["url"] = entry.get("url", rec.get("url", ""))
+            for field in ("transcript_origin", "transcript_hash"):
+                if entry.get(field) is not None:
+                    rec[field] = entry[field]
+            incoming_state = entry.get("state")
+            if incoming_state is not None and _STAGE_RANK.get(incoming_state, -1) >= _STAGE_RANK.get(rec.get("state", "discovered"), -1):
+                rec["state"] = incoming_state
         else:
             topic, _docs = topic_for(entry["title"])
-            merged.append({
-                "id": entry["id"],
-                "title": entry["title"],
-                "url": entry["url"],
-                "source": playlist_url,
-                "topic": topic,
-                "evidence_status": "metadata-verified",
-            })
+            rec = source_entry(
+                "youtube", vid, entry["title"], entry["url"],
+                source_url=entry.get("source", playlist_url), topic=topic,
+                state=entry.get("state", "discovered"),
+                transcript_origin=entry.get("transcript_origin", "none"),
+            )
+            if entry.get("transcript_hash"):
+                rec["transcript_hash"] = entry["transcript_hash"]
+        errors = validate_source_entry(rec)
+        if errors:
+            raise ValueError(f"invalid catalog entry {vid}: {errors}")
+        merged.append(rec)
+    for vid, old in by_id.items():
+        if vid not in seen:
+            merged.append(_catalog_record(old, vid))
     playlist_path.parent.mkdir(parents=True, exist_ok=True)
     _write_json(playlist_path, merged)
     return merged
@@ -183,6 +215,15 @@ def _find_srt(proj: Path, video_id: str) -> Path | None:
 def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_hash: str,
                records: list[dict], timed_hash: str, playlist_url: str, retrieval_date: str) -> str:
     vid = video["id"]
+    origin = video.get("transcript_origin", "downloaded")
+    if origin == "asr":
+        input_line = "- Input type: `asr` (local ASR transcript generated with the whisper CLI fallback in CI; NOT creator captions; distilled locally in the runner; not redistributed)"
+        tool_line = f"- Tool/model: `media-distill subtitles+timed` + external `whisper` CLI (ASR fallback), {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`"
+        confidence_line = "- Confidence: `medium` (local ASR transcript; terminology not yet human-reviewed)"
+    else:
+        input_line = "- Input type: `captions` (subtitles fetched by yt-dlp in CI, distilled locally in the runner; not redistributed)"
+        tool_line = f"- Tool/model: `micio-distill subtitles+timed`, {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`"
+        confidence_line = "- Confidence: `medium` (automatic captions; terminology not yet human-reviewed)"
     lines = [
         f"# Video distillation: {video['title']}", "",
         "## Provenance", "",
@@ -190,12 +231,12 @@ def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_has
         f"- Video URL: `{video['url']}`",
         f"- Playlist/source URL: `{playlist_url}`",
         f"- Retrieval date: `{retrieval_date}`",
-        "- Input type: `captions` (subtitles fetched by yt-dlp in CI, distilled locally in the runner; not redistributed)",
+        input_line,
         f"- Input location or content hash: `local-only input/{srt_path.name}`, sha256 `{srt_hash}`",
-        f"- Tool/model: `micio-distill subtitles+timed`, {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`",
+        tool_line,
         "",
         "## Evidence status", "",
-        "- Confidence: `medium` (automatic captions; terminology not yet human-reviewed)",
+        confidence_line,
         "- Verification status: `pending`",
         "- Reviewer: `automated distillation, pending human review`",
         "- Verification date: `pending`",
@@ -219,6 +260,16 @@ def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_has
     return "\n".join(lines)
 
 
+def _distilled_dir(proj: Path, video_id: str) -> Path | None:
+    root = proj / "distilled"
+    if not root.is_dir():
+        return None
+    for candidate in sorted(root.glob(f"{video_id}.*")):
+        if candidate.is_dir() and (candidate / "segments.json").is_file():
+            return candidate
+    return None
+
+
 def generate_docs(repo: Path, proj: Path, *, playlist_url: str = PLAYLIST_URL,
                   retrieval_date: str | None = None) -> dict:
     """Regenerate playlist, per-video notes, course map, practices and glossary.
@@ -236,7 +287,6 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str = PLAYLIST_URL,
     videos_dir = repo / "distillations" / "videos"
     videos_dir.mkdir(parents=True, exist_ok=True)
     written = skipped = 0
-    used_names: set[str] = set()
     rows_map: list[tuple[int, str, str, str]] = []
     for n, video in enumerate(entries, 1):
         vid = video["id"]
@@ -245,20 +295,19 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str = PLAYLIST_URL,
         srt_path = _find_srt(proj, vid)
         if srt_path is None:
             continue
+        ddir = _distilled_dir(proj, vid)
+        if ddir is None:
+            continue
         srt_hash = hashlib.sha256(srt_path.read_bytes()).hexdigest()
-        slugbase = _slug(topic)
-        fname = f"{n:02d}-{slugbase}.md"
-        if fname in used_names:
-            fname = f"{n:02d}-{slugbase}-{vid.lower()}.md"
-        used_names.add(fname)
+        fname = f"{vid.lower()}.md"
         rows_map.append((n, topic, video["title"], fname))
         note_path = videos_dir / fname
         if note_path.is_file() and srt_hash in note_path.read_text(encoding="utf-8"):
             skipped += 1
             continue
-        seg = _read_json(proj / "distilled" / f"{vid}.it" / "segments.json")
-        cit = _read_json(proj / "distilled" / f"{vid}.it" / "citations.json")
-        text = _note_text(video, topic, docs, srt_path, srt_hash, seg["records"],
+        seg = _read_json(ddir / "segments.json")
+        cit = _read_json(ddir / "citations.json")
+        text = _note_text(by_id[vid], topic, docs, srt_path, srt_hash, seg["records"],
                           cit["transcript_timed_hash"], playlist_url, retrieval_date)
         note_path.write_text(text, encoding="utf-8")
         written += 1
@@ -304,13 +353,20 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str = PLAYLIST_URL,
 
 
 def fetch_entries(playlist_url: str) -> list[dict]:
-    proc = subprocess.run(
-        ["yt-dlp", "--dump-single-json", "--flat-playlist", playlist_url],
-        capture_output=True, text=True, timeout=600, check=False,
-    )
-    if proc.returncode != 0:
-        raise ValueError(f"yt-dlp playlist fetch failed: {(proc.stderr or '').strip()[:300]}")
-    payload = json.loads(proc.stdout)
+    last_error = "no attempt ran"
+    for extra in _client_attempts():
+        proc = _yt_dlp(["--dump-single-json", "--flat-playlist", *extra, playlist_url], timeout=600)
+        if proc is None:
+            continue
+        if proc.returncode == 0:
+            return _entries_from_payload(json.loads(proc.stdout))
+        last_error = (proc.stderr or "").strip()[:300]
+        detail = last_error.splitlines()[-1][:200] if last_error else f"exit {proc.returncode}"
+        print(f"warn: yt-dlp playlist failed: {detail}", file=sys.stderr)
+    raise ValueError(f"yt-dlp playlist fetch failed: {last_error}")
+
+
+def _entries_from_payload(payload: dict) -> list[dict]:
     entries: list[dict] = []
     for item in payload.get("entries") or []:
         vid = item.get("id")
@@ -359,6 +415,10 @@ def _warn_yt_dlp(entry_id: str, what: str, proc: subprocess.CompletedProcess) ->
 
 def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    # Resumable runs: an SRT from a previous attempt is reused, not re-downloaded.
+    for candidate in sorted(dest_dir.glob(f"{entry['id']}.*.srt")) + [dest_dir / f"{entry['id']}.srt"]:
+        if candidate.is_file():
+            return candidate
     base = ["--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json",
             "--sub-langs", "it.*|en.*", "--sub-format", "srt", "-o", str(dest_dir / "%(id)s.%(ext)s")]
     for extra in _client_attempts():
@@ -440,43 +500,68 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as error:
         print(f"error: {_error_label(error)}", file=sys.stderr)
         return 1
-    if args.workdir is None:
-        work = Path(tempfile.mkdtemp(prefix="course-sync-"))
-        cleanup = False
-    else:
-        work = args.workdir
-        cleanup = True
-    proj = work / "project"
-    input_dir = proj / "input"
-    input_dir.mkdir(parents=True, exist_ok=True)
-    distilled_entries: list[dict] = []
-    pending: list[str] = []
-    for entry in entries:
-        srt_path = fetch_subs(entry, input_dir)
-        if srt_path is None:
-            audio_path = fetch_audio(entry, input_dir)
-            if audio_path is not None:
-                asr_srt = input_dir / f"{entry['id']}.it.srt"
-                try:
-                    _transcribe_audio(audio_path, asr_srt)
-                    srt_path = asr_srt
-                except Exception as error:  # ASR is best-effort fallback
-                    print(f"warn: ASR failed for {entry['id']}: {_error_label(error)}", file=sys.stderr)
+    tmp_ctx = tempfile.TemporaryDirectory(prefix="course-sync-") if args.workdir is None else None
+    work = Path(tmp_ctx.name) if tmp_ctx is not None else args.workdir
+    try:
+        proj = work / "project"
+        input_dir = proj / "input"
+        input_dir.mkdir(parents=True, exist_ok=True)
+        enriched: list[dict] = []
+        distilled_entries: list[dict] = []
+        pending: list[str] = []
+        for entry in entries:
+            rec = dict(entry)
+            srt_path = fetch_subs(entry, input_dir)
+            origin = "downloaded"
+            if srt_path is None:
+                audio_path = fetch_audio(entry, input_dir)
+                if audio_path is not None:
+                    asr_srt = input_dir / f"{entry['id']}.asr.srt"
+                    try:
+                        _transcribe_audio(audio_path, asr_srt)
+                        srt_path = asr_srt
+                        origin = "asr"
+                    except Exception as error:  # ASR is best-effort fallback
+                        print(f"warn: ASR failed for {entry['id']}: {_error_label(error)}", file=sys.stderr)
             if srt_path is None:
                 pending.append(entry["id"])
-                continue
-        distilled_entries.append(entry)
-    if not distilled_entries:
-        print("error: no subtitles fetched for any playlist entry", file=sys.stderr)
-        return 1
-    manifest_dir = proj / "manifests"
-    manifest_dir.mkdir(parents=True, exist_ok=True)
-    _write_json(manifest_dir / "playlist.json", {"source_url": args.playlist, "videos": distilled_entries})
-    rc = cli_main(["run", str(proj)])
-    summary = generate_docs(args.repo, proj, playlist_url=args.playlist)
-    print(f"course-sync: {summary} pending_transcription={pending}")
-    return rc
-
+                rec["state"] = "pending_transcription"
+                rec["transcript_origin"] = "none"
+            else:
+                if srt_path.name == f"{entry['id']}.asr.srt":
+                    origin = "asr"
+                rec["state"] = "transcribed"
+                rec["transcript_origin"] = origin
+                rec["transcript_hash"] = hashlib.sha256(srt_path.read_bytes()).hexdigest()
+                distilled_entries.append(rec)
+            enriched.append(rec)
+        # Lossless catalog first (MD-04): every discovered entry persists
+        # with its state, even when acquisition or processing partially fails.
+        _merge_playlist(args.repo, enriched, args.playlist)
+        if not distilled_entries:
+            print(f"course-sync: catalog retained, pending_transcription={pending}")
+            print("error: no subtitles fetched for any playlist entry", file=sys.stderr)
+            return 1
+        manifest_dir = proj / "manifests"
+        manifest_dir.mkdir(parents=True, exist_ok=True)
+        _write_json(manifest_dir / "playlist.json", {"source_url": args.playlist, "videos": distilled_entries})
+        rc = cli_main(["run", str(proj)])
+        if rc != 0:
+            print("course-sync: processing failed; docs not regenerated", file=sys.stderr)
+            return rc
+        for rec in enriched:
+            if rec.get("state") == "transcribed":
+                rec["state"] = "distilled"
+        _merge_playlist(args.repo, enriched, args.playlist)
+        if gate_record.get("intended_use") != "publication":
+            print("course-sync: publication not authorized (intended_use != publication); docs not published")
+            return 3
+        summary = generate_docs(args.repo, proj, playlist_url=args.playlist)
+        print(f"course-sync: {summary} pending_transcription={pending}")
+        return 0
+    finally:
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
 
 if __name__ == "__main__":
     raise SystemExit(main())
