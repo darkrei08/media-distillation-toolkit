@@ -57,13 +57,24 @@ def _repo(root: Path) -> Path:
     return repo
 
 
+_TOPIC_CONFIG = {
+    "topics": [
+        {"any_of": ["route guard"], "topic": "frontend auth/route guards", "docs": []},
+        {"all_of": ["vue 3", "login"], "topic": "frontend auth/route guards", "docs": []},
+        {"any_of": ["nested"], "topic": "nested resources", "docs": []},
+    ],
+    "default_topic": "lesson",
+    "default_docs": [],
+}
+
+
 class TopicForTests(unittest.TestCase):
     def test_route_guard_wins_over_route_keyword(self) -> None:
-        topic, _docs = topic_for("Login e Registrazione Vue 3 + Route Guard")
+        topic, _docs = topic_for("Login e Registrazione Vue 3 + Route Guard", _TOPIC_CONFIG)
         self.assertEqual(topic, "frontend auth/route guards")
 
     def test_nested_resources(self) -> None:
-        topic, _docs = topic_for("Task e Nested Resources relazioni complesse")
+        topic, _docs = topic_for("Task e Nested Resources relazioni complesse", _TOPIC_CONFIG)
         self.assertEqual(topic, "nested resources")
 
 
@@ -73,9 +84,10 @@ class GenerateDocsTests(unittest.TestCase):
             root = Path(tmp)
             proj = _project(root)
             repo = _repo(root)
+            config = {"topics": [{"any_of": ["nested"], "topic": "nested resources", "docs": []}], "default_topic": "lesson", "default_docs": []}
             self.assertEqual(cli_main(["run", str(proj)]), 0)
 
-            summary = generate_docs(repo, proj, retrieval_date="2026-12-13")
+            summary = generate_docs(repo, proj, playlist_url="https://www.youtube.com/playlist?list=PLtest", config=config, retrieval_date="2026-12-13")
             self.assertEqual(summary["entries"], 2)
             self.assertEqual(summary["notes_written"], 2)
 
@@ -91,14 +103,14 @@ class GenerateDocsTests(unittest.TestCase):
             self.assertIn(digest, notes[0].read_text(encoding="utf-8"))
             self.assertIn("2 verified playlist entries", (repo / "README.md").read_text(encoding="utf-8"))
 
-            again = generate_docs(repo, proj, retrieval_date="2026-12-14")
+            again = generate_docs(repo, proj, playlist_url="https://www.youtube.com/playlist?list=PLtest", config=config, retrieval_date="2026-12-14")
             self.assertEqual(again["notes_written"], 0)
             self.assertEqual(again["notes_skipped"], 2)
 
             changed = SRT.replace("Hello world", "Hello changed world")
             (proj / "input" / f"{V1}.it.srt").write_text(changed, encoding="utf-8")
             self.assertEqual(cli_main(["run", str(proj)]), 0)
-            third = generate_docs(repo, proj, retrieval_date="2026-12-15")
+            third = generate_docs(repo, proj, playlist_url="https://www.youtube.com/playlist?list=PLtest", config=config, retrieval_date="2026-12-15")
             self.assertEqual(third["notes_written"], 1)
             self.assertEqual(third["notes_skipped"], 1)
 
@@ -217,7 +229,7 @@ class AsrFallbackTests(unittest.TestCase):
             from media_distill import course_sync as cs
 
             with mock.patch("media_distill.course_sync.subprocess.run", side_effect=fake_run):
-                cs._transcribe_audio(audio, target)
+                cs._transcribe_audio(audio, target, language="it")
             self.assertEqual(target.read_text(encoding="utf-8"), SRT)
 
     def test_main_transcribes_when_subtitles_missing(self) -> None:
@@ -227,7 +239,7 @@ class AsrFallbackTests(unittest.TestCase):
             gate = _gate_file(root, source_url="https://www.youtube.com/playlist?list=PLtest")
             entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
 
-            def fake_transcribe(audio_path: Path, srt_path: Path) -> None:
+            def fake_transcribe(audio_path: Path, srt_path: Path, language: str | None = None) -> None:
                 srt_path.write_text(SRT, encoding="utf-8")
 
             with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
@@ -259,7 +271,7 @@ class CatalogIntegrityTests(unittest.TestCase):
                 {"id": V2, "title": "Nested Task resources", "url": f"https://www.youtube.com/watch?v={V2}"},
             ]
 
-            def fake_subs(entry, dest):
+            def fake_subs(entry, dest, **kwargs):
                 if entry["id"] == V1:
                     path = dest / f"{V1}.it.srt"
                     path.write_text(SRT, encoding="utf-8")
@@ -292,7 +304,7 @@ class CatalogIntegrityTests(unittest.TestCase):
             gate = _gate_file(root)
             entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
 
-            def fake_subs(entry_, dest):
+            def fake_subs(entry_, dest, **kwargs):
                 path = dest / f"{V1}.it.srt"
                 path.write_text(SRT, encoding="utf-8")
                 return path
@@ -318,7 +330,7 @@ class CatalogIntegrityTests(unittest.TestCase):
             gate = _gate_file(root)
             entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
 
-            def fake_transcribe(audio_path: Path, srt_path: Path) -> None:
+            def fake_transcribe(audio_path: Path, srt_path: Path, language: str | None = None) -> None:
                 srt_path.write_text(SRT, encoding="utf-8")
 
             with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
@@ -344,7 +356,7 @@ class CatalogIntegrityTests(unittest.TestCase):
             gate = _gate_file(root, intended_use="internal")
             entry = {"id": V1, "title": "Foundations", "url": f"https://www.youtube.com/watch?v={V1}"}
 
-            def fake_subs(entry_, dest):
+            def fake_subs(entry_, dest, **kwargs):
                 path = dest / f"{V1}.it.srt"
                 path.write_text(SRT, encoding="utf-8")
                 return path
@@ -390,6 +402,58 @@ class CatalogIntegrityTests(unittest.TestCase):
             entries = cs.fetch_entries("https://www.youtube.com/playlist?list=PLtest")
         self.assertEqual(entries[0]["id"], V1)
         self.assertIn("--cookies", calls[0])
+
+
+class GenericConfigTests(unittest.TestCase):
+    def test_unrelated_creator_course_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "sources").mkdir(parents=True)
+            (repo / "distillations").mkdir(parents=True)
+            config_path = root / "course.json"
+            config_path.write_text(json.dumps({
+                "playlist_url": "https://www.youtube.com/playlist?list=PLcook",
+                "languages": ["en"],
+                "topics": [{"any_of": ["pasta"], "topic": "fresh pasta", "docs": []}],
+                "default_topic": "lesson",
+                "default_docs": [],
+            }), encoding="utf-8")
+            gate = _gate_file(root, source_url="https://www.youtube.com/playlist?list=PLcook")
+            entry = {"id": "COOK0000001", "title": "Fresh pasta at home", "url": "https://www.youtube.com/watch?v=COOK0000001"}
+
+            def fake_subs(entry_, dest, **kwargs):
+                path = dest / "COOK0000001.en.srt"
+                path.write_text(SRT, encoding="utf-8")
+                return path
+
+            with mock.patch("media_distill.course_sync.fetch_entries", return_value=[entry]), \
+                mock.patch("media_distill.course_sync.fetch_subs", side_effect=fake_subs):
+                rc = course_sync_main([
+                    "--repo", str(repo), "--gate", str(gate),
+                    "--course-config", str(config_path),
+                    "--workdir", str(root / "work"),
+                ])
+            self.assertEqual(rc, 0)
+            blob = ""
+            for rel in ("sources/playlist.json", "distillations/course-map.md", "distillations/glossary.md"):
+                blob += (repo / rel).read_text(encoding="utf-8")
+            for note in (repo / "distillations" / "videos").glob("*.md"):
+                blob += note.read_text(encoding="utf-8")
+            self.assertIn("fresh pasta", blob)
+            for forbidden in ("Laravel", "Vue", "FreelanceDesk", "PLHG2hvLRbYZI", "Sanctum", "Pinia"):
+                self.assertNotIn(forbidden, blob)
+
+    def test_missing_playlist_and_config_errors_before_fetch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate = _gate_file(root)
+            with mock.patch("media_distill.course_sync.fetch_entries") as fetch:
+                rc = course_sync_main([
+                    "--repo", str(root / "repo"), "--gate", str(gate),
+                ])
+            self.assertEqual(rc, 1)
+            fetch.assert_not_called()
 
 
 if __name__ == "__main__":
