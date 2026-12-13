@@ -2,6 +2,12 @@
 
 A dependency-free Python 3.11+ foundation for validating source manifests and turning available transcript JSON into deterministic Markdown. Automatic channel archiving is delegated to one Pinchflat-NGX instance. The toolkit does not bundle a downloader or an ASR model.
 
+## Architecture
+
+![Architecture of the media distillation toolkit: the operator runs the CLI entrypoint, the argument parser dispatches to the JSON loader, which feeds either the manifest validator or the transcript renderer, and the renderer writes Markdown to an output file](docs/archify/media-distillation-toolkit.svg)
+
+The whole runtime is one CLI with two commands. `validate` reads a manifest JSON, checks it with `validate_manifest()` and reports errors or exit code 0; `render` reads transcript JSON, turns it into Markdown with `render_transcript()` and writes it to `--output`. Both helpers are pure standard-library functions, so the package needs no third-party dependency.
+
 ## Prerequisites
 
 - Python 3.11 or newer.
@@ -78,10 +84,14 @@ docker compose -f deploy/compose.yaml up -d
 
 Open <http://127.0.0.1:8945/> after the container is healthy. The port is loopback-only and Basic Auth is enabled. The image is pinned to release `2026.11.2` and its multi-platform digest.
 
-Enqueue sources from the toolkit or use the Pinchflat GUI:
+Enqueue sources from the toolkit or use the Pinchflat GUI. The rights
+gate applies to both routes: validate the WF-10 gate record before
+enqueueing anywhere (GUI included). CLI enqueue and retry enforce it
+and deny by default:
 
 ```sh
-micio-distill enqueue \
+micio-distill gate path/to/gate.json
+micio-distill enqueue --gate path/to/gate.json \
   'https://www.youtube.com/@channel' \
   'https://www.youtube.com/playlist?list=PLAYLIST_ID'
 ```
@@ -97,7 +107,7 @@ micio-distill reconcile examples/playlist-manifest.json \
 A failed item remains in the manifest as `stale` with `queue_error`; it can be retried through Pinchflat's GUI or the API-backed command:
 
 ```sh
-micio-distill retry MEDIA_ID
+micio-distill retry MEDIA_ID --gate path/to/gate.json
 ```
 
 The client uses these environment variables:
