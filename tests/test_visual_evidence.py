@@ -134,8 +134,6 @@ class OcrMissingBinaryTests(unittest.TestCase):
         self.assertIsNotNone(result["error"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class EvidenceContractTests(unittest.TestCase):
@@ -196,3 +194,16 @@ class ScreenDedupTests(unittest.TestCase):
         kept, dropped = dedup_frames(items)
         self.assertEqual(len(kept), 1)
         self.assertEqual(len(dropped), 1)
+
+
+class OcrEvidenceRecordTests(unittest.TestCase):
+    def test_missing_image_raises_instead_of_phantom_evidence(self) -> None:
+        from media_distill.ocr import ocr_evidence_record
+
+        with self.assertRaises(ValueError):
+            ocr_evidence_record(Path("/nonexistent/nope.png"), creator_id="c",
+                                course_id="k", video_id="VID1")
+
+
+if __name__ == "__main__":
+    unittest.main()

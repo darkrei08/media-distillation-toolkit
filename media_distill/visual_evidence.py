@@ -217,8 +217,11 @@ def evidence_record(*, creator_id: str, course_id: str, video_id: str, kind: str
 
     if verification_status not in VERIFICATION_STATUSES:
         raise VisualEvidenceError(f"unknown verification_status: {verification_status}")
-    if verification_status == "verified" and not artifact_path.is_file():
-        raise VisualEvidenceError("verified evidence requires an existing artifact")
+    if not artifact_path.is_file():
+        # Phantom evidence (no artifact) can never support a claim; the
+        # creator-attribution gate in contracts.validate_claim relies on
+        # every source-kind record pointing at a real artifact.
+        raise VisualEvidenceError("evidence requires an existing artifact file")
     artifact_sha = sha256_file(artifact_path) if artifact_path.is_file() else None
     config_fp = hashlib.sha256(
         json.dumps(config or {}, sort_keys=True).encode("utf-8")).hexdigest()

@@ -70,7 +70,7 @@ class MultiCourseTests(unittest.TestCase):
             # stem (hash suffix differs), even on case-insensitive filesystems.
             self.assertNotEqual(_note_filename("AbC12345X"), _note_filename("aBc12345X"))
 
-            alpha_readme_before = (repo / "courses" / "alpha" / "README.md").read_bytes()
+            alpha_readme_before = (repo / "courses" / "alpha" / "course-map.md").read_bytes()
             alpha_playlist_before = (repo / "courses" / "alpha" / "sources" / "playlist.json").read_bytes()
 
             # Reorder course B only; alpha must stay byte-identical.
@@ -78,7 +78,7 @@ class MultiCourseTests(unittest.TestCase):
             manifest_b["videos"] = list(reversed(manifest_b["videos"]))
             (proj_b / "manifests" / "playlist.json").write_text(json.dumps(manifest_b), encoding="utf-8")
             generate_docs(repo, proj_b, playlist_url=url_b, config=cfg_b, retrieval_date="2026-12-13")
-            self.assertEqual((repo / "courses" / "alpha" / "README.md").read_bytes(), alpha_readme_before)
+            self.assertEqual((repo / "courses" / "alpha" / "course-map.md").read_bytes(), alpha_readme_before)
             self.assertEqual((repo / "courses" / "alpha" / "sources" / "playlist.json").read_bytes(), alpha_playlist_before)
             beta_playlist = json.loads((repo / "courses" / "beta" / "sources" / "playlist.json").read_text(encoding="utf-8"))
             self.assertEqual([e["id"] for e in beta_playlist], ["aBc12345X", "BBBB0000001"])
@@ -139,6 +139,30 @@ class MultiCourseTests(unittest.TestCase):
             _note_filename("../escape")
         with self.assertRaises(ValueError):
             _note_filename("")
+
+
+    def test_migrated_numbered_lesson_reused_not_duplicated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            (repo / "courses" / "delta" / "lessons").mkdir(parents=True)
+            (repo / "courses" / "delta" / "README.md").write_text("CURATED README SENTINEL\n", encoding="utf-8")
+            migrated = repo / "courses" / "delta" / "lessons" / "01-custom-slug.md"
+            migrated.write_text(
+                "# Lesson\n\n- Video ID: `DDDD0000001`\n\n" + HUMAN_EDITED_MARKER + "\nkeep me\n",
+                encoding="utf-8",
+            )
+            proj = _project(root, "proj-d", [_video("DDDD0000001", "Delta lesson")])
+            self.assertEqual(cli_main(["run", str(proj)]), 0)
+            cfg = {"course_id": "delta"}
+            summary = generate_docs(repo, proj, playlist_url="https://www.youtube.com/playlist?list=PLD",
+                                    config=cfg, retrieval_date="2026-12-13")
+            self.assertEqual(summary["notes_preserved_human"], 1)
+            self.assertEqual(summary["notes_written"], 0)
+            self.assertTrue(migrated.is_file())
+            self.assertFalse((repo / "courses" / "delta" / "lessons" / _note_filename("DDDD0000001")).exists())
+            self.assertEqual((repo / "courses" / "delta" / "README.md").read_text(encoding="utf-8"), "CURATED README SENTINEL\n")
+            self.assertTrue((repo / "courses" / "delta" / "course-map.md").is_file())
 
 
 class AttemptStateTests(unittest.TestCase):

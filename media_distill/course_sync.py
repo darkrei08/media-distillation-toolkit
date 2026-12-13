@@ -355,6 +355,22 @@ def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_has
     return "\n".join(lines)
 
 
+def _existing_lesson_path(lessons_dir: Path, vid: str) -> Path | None:
+    """Lesson file already carrying this video's provenance (migrated
+    numbered notes): reuse it instead of minting a duplicate <id>.md."""
+    marker = f"- Video ID: `{vid}`"
+    if not lessons_dir.is_dir():
+        return None
+    for candidate in sorted(lessons_dir.glob("*.md")):
+        try:
+            head = candidate.read_text(encoding="utf-8")[:4096]
+        except OSError:
+            continue
+        if marker in head:
+            return candidate
+    return None
+
+
 def _distilled_dir(proj: Path, video_id: str) -> Path | None:
     root = proj / "distilled"
     if not root.is_dir():
@@ -383,7 +399,7 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
     if course_id is not None:
         course_dir = repo / "courses" / course_id
         lessons_dir = course_dir / "lessons"
-        map_path = course_dir / "README.md"
+        map_path = course_dir / "course-map.md"
         practices_path = course_dir / "knowledge" / "practices.md"
         glossary_path = course_dir / "knowledge" / "glossary.md"
         lessons_link_prefix = "lessons"
@@ -400,7 +416,7 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
     written = skipped = preserved_human = 0
     rows_map: list[tuple[int, str, str, str, str]] = []
     for n, video in enumerate(entries, 1):
-        vid = video["id"]
+        vid = _validate_source_id(video["id"])
         topic = by_id[vid].get("topic") or topic_for(video["title"], config)[0]
         _ignored, docs = topic_for(video["title"], config)
         srt_path = _find_srt(proj, vid)
@@ -409,11 +425,10 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
         ddir = _distilled_dir(proj, vid)
         if ddir is None:
             continue
-        _validate_source_id(vid)
         srt_hash = hashlib.sha256(srt_path.read_bytes()).hexdigest()
         fname = _note_filename(vid)
         rows_map.append((n, topic, video["title"], fname, vid))
-        note_path = lessons_dir / fname
+        note_path = _existing_lesson_path(lessons_dir, vid) or (lessons_dir / fname)
         if note_path.is_file():
             existing_note = note_path.read_text(encoding="utf-8")
             if HUMAN_EDITED_MARKER in existing_note:
@@ -464,10 +479,16 @@ def generate_docs(repo: Path, proj: Path, *, playlist_url: str, config: dict | N
         glossary_path.parent.mkdir(parents=True, exist_ok=True)
         glossary_path.write_text(glossary_md, encoding="utf-8")
     if course_id is not None and course_dir is not None:
+        by_state: dict[str, int] = {}
+        for entry in merged:
+            by_state[entry.get("state", "discovered")] = by_state.get(entry.get("state", "discovered"), 0) + 1
         _write_json(course_dir / "progress.json", {
             "schema_version": 1,
             "course_id": course_id,
             "retrieval_date": retrieval_date,
+            "total": len(merged),
+            "by_state": by_state,
+            "pending_transcription": by_state.get("pending_transcription", 0),
             "entries": len(merged),
             "notes_written": written,
             "notes_skipped": skipped,
@@ -520,6 +541,11 @@ def _entries_from_payload(payload: dict) -> list[dict]:
         vid = item.get("id")
         if not vid:
             continue
+        try:
+            _validate_source_id(vid)
+        except ValueError:
+            print(f"warn: skipping entry with unsafe source id: {vid!r}", file=sys.stderr)
+            continue
         entries.append({
             "id": vid,
             "title": item.get("title") or vid,
@@ -562,6 +588,7 @@ def _warn_yt_dlp(entry_id: str, what: str, proc: subprocess.CompletedProcess) ->
 
 
 def fetch_subs(entry: dict, dest_dir: Path, sub_langs: str = "it.*|en.*") -> Path | None:
+    _validate_source_id(entry["id"])
     dest_dir.mkdir(parents=True, exist_ok=True)
     # Resumable runs: an SRT from a previous attempt is reused, not re-downloaded.
     for candidate in sorted(dest_dir.glob(f"{entry['id']}.*.srt")) + [dest_dir / f"{entry['id']}.srt"]:
@@ -621,6 +648,7 @@ def _transcribe_audio(audio_path: Path, srt_path: Path, language: str | None = N
 
 
 def fetch_audio(entry: dict, dest_dir: Path) -> Path | None:
+    _validate_source_id(entry["id"])
     dest_dir.mkdir(parents=True, exist_ok=True)
     base = ["-x", "--audio-format", "m4a", "-o", str(dest_dir / "%(id)s.%(ext)s")]
     for extra in _client_attempts():
@@ -737,6 +765,12 @@ def main(argv: list[str] | None = None) -> int:
             if rec.get("state") == "transcribed":
                 rec["state"] = "distilled"
         _merge_playlist(args.repo, enriched, playlist_url, config)
+        still_ok, still_reasons = check_enqueue(gate_record, datetime.now(timezone.utc))
+        if not still_ok:
+            for reason in still_reasons:
+                print(f"denied: {reason}", file=sys.stderr)
+            print("course-sync: gate expired or invalid before publication; docs not published", file=sys.stderr)
+            return 1
         if gate_record.get("intended_use") != "publication":
             print("course-sync: publication not authorized (intended_use != publication); docs not published")
             return 3

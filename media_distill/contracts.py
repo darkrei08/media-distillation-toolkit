@@ -230,6 +230,8 @@ def validate_evidence(evidence: object) -> list[str]:
         errors.append("unknown_verification_status")
     if status == "verified" and not (isinstance(artifact_hash, str) and _HASH.match(artifact_hash)):
         errors.append("verified_without_artifact_hash")
+    if kind in CREATOR_SOURCE_KINDS and artifact_hash is None:
+        errors.append("missing_artifact_sha256")
     return errors
 
 
@@ -267,4 +269,6 @@ def validate_claim(claim: object, evidence_index: dict) -> list[str]:
         errors.append("creator_attribution_without_source")
     elif attribution == "documentation" and cited_kinds and not any(k in DOCUMENTATION_KINDS for k in cited_kinds):
         errors.append("documentation_without_documentation_source")
+    elif attribution == "source" and cited_kinds and all(k == "inference" for k in cited_kinds):
+        errors.append("source_attribution_without_source")
     return errors

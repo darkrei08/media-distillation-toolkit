@@ -66,6 +66,8 @@ def ocr_evidence_record(image_path: Path, *, creator_id: str, course_id: str, vi
     from .visual_evidence import evidence_record
 
     result = ocr_image(image_path, lang=lang, psm=psm)
+    if not result.get("available") or not result.get("raw_sha256"):
+        raise ValueError(f"OCR unavailable for evidence record: {result.get('error')}")
     record = evidence_record(
         creator_id=creator_id, course_id=course_id, video_id=video_id, kind="ocr",
         artifact_path=image_path, start_ms=start_ms, end_ms=end_ms, engine="tesseract",

@@ -73,7 +73,7 @@ class MembershipCreatorCourseTests(unittest.TestCase):
 
     def test_evidence_validation(self) -> None:
         self.assertEqual(
-            validate_evidence({"source_key": "youtube:VIDONE12345", "kind": "asr"}), []
+            validate_evidence({"source_key": "youtube:VIDONE12345", "kind": "asr", "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}), []
         )
         self.assertIn(
             "unknown_evidence_kind",
@@ -89,9 +89,9 @@ class ClaimValidationTests(unittest.TestCase):
 
         self.validate_claim = validate_claim
         self.index = {
-            "ev-spoken": {"kind": "spoken", "source_key": "youtube:VIDONE12345", "schema_version": 1},
-            "ev-inference": {"kind": "inference", "source_key": "youtube:VIDONE12345", "schema_version": 1},
-            "ev-docs": {"kind": "official_docs", "source_key": "youtube:VIDONE12345", "schema_version": 1},
+            "ev-spoken": {"kind": "spoken", "source_key": "youtube:VIDONE12345", "schema_version": 1, "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "ev-inference": {"kind": "inference", "source_key": "youtube:VIDONE12345", "schema_version": 1, "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+            "ev-docs": {"kind": "official_docs", "source_key": "youtube:VIDONE12345", "schema_version": 1, "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
         }
 
     def test_creator_claim_with_source_passes(self) -> None:
