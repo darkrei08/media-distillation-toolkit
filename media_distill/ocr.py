@@ -79,3 +79,46 @@ def ocr_evidence_record(image_path: Path, *, creator_id: str, course_id: str, vi
     record["ocr_raw_sha256"] = result.get("raw_sha256")
     record["source_frame_artifact_name"] = frame_artifact_name or None
     return record
+
+
+import re as _code_re
+
+_CODE_LINE_RE = _code_re.compile(
+    r"^(def |class |import |from \S+ import|return\b|if |elif |for |while |"
+    r"print\(|\$ |\w[\w.]*\s*=|.*[;{}]\s*$|.*->.*|.*\w+\([^)]*\)\s*$)")
+
+
+def extract_code_lines(text: str) -> list[str]:
+    """Heuristic on-screen code lines from OCR text (MD-11/#25): stripped
+    lines with code punctuation/keywords. Deterministic and conservative;
+    prose lines without code markers are excluded."""
+    out: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if line and _CODE_LINE_RE.match(line):
+            out.append(line)
+    return out
+
+
+def code_evidence_records(image_path: Path, *, creator_id: str, course_id: str, video_id: str,
+                          at_ms: int = 0, lang: str = "eng", psm: int = 6) -> list[dict]:
+    """repository_code evidence records for code lines OCR'd from a frame.
+    Kept distinct from spoken/caption claims (kind=repository_code); each
+    record points at the real frame artifact via the unified producer."""
+    from .visual_evidence import evidence_record
+
+    result = ocr_image(image_path, lang=lang, psm=psm)
+    if not result.get("available") or not result.get("raw_sha256"):
+        raise ValueError(f"OCR unavailable for code evidence: {result.get('error')}")
+    records = []
+    for line in extract_code_lines(result.get("raw_text") or ""):
+        record = evidence_record(
+            creator_id=creator_id, course_id=course_id, video_id=video_id,
+            kind="repository_code", artifact_path=image_path,
+            start_ms=int(at_ms), end_ms=int(at_ms), engine="tesseract",
+            adapter_version="ocr-code-1", verification_status="unverified",
+            config={"lang": lang, "psm": psm, "engine_version": result.get("engine_version")},
+        )
+        record["code_line"] = line
+        records.append(record)
+    return records

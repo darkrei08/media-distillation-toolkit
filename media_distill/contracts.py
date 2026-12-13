@@ -201,6 +201,31 @@ def _int_ms(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def stage_staleness(entry: dict, current: dict | None = None) -> list[str]:
+    """Stages (MD-08) whose inputs no longer match `current`, propagated
+    forward: once a stage is stale, every later stage is stale too because
+    its output was derived from the changed input. Only fields present in
+    both entry and current are compared; missing fields never mark stale.
+    Returns [] when nothing comparable changed."""
+    cur = current or {}
+    checks = {
+        "acquired": (("artifact_hash", "artifact_hash"), ("source_hash", "artifact_hash")),
+        "transcribed": (("transcript_hash", "transcript_hash"), ("transcript_origin", "origin")),
+        "normalized": (("schema_version", "schema_version"),),
+        "distilled": (("config_fingerprint", "config_fingerprint"), ("renderer_version", "renderer_version")),
+        "verified": (("reviewer_status", "reviewer_status"),),
+    }
+    first: int | None = None
+    for idx, stage in enumerate(PROCESSING_STAGES):
+        for entry_key, cur_key in checks.get(stage, ()):
+            if entry.get(entry_key) is not None and cur.get(cur_key) is not None and entry[entry_key] != cur[cur_key]:
+                first = idx
+                break
+        if first is not None:
+            break
+    return list(PROCESSING_STAGES[first:]) if first is not None else []
+
+
 def validate_evidence(evidence: object) -> list[str]:
     if not isinstance(evidence, dict):
         return ["evidence_not_object"]

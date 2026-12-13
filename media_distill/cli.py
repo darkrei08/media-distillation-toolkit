@@ -409,6 +409,20 @@ def main(argv: list[str] | None = None) -> int:
 
     subparsers.add_parser("doctor", help="report local tool availability as JSON (ffmpeg/ffprobe/tesseract/yt-dlp)")
 
+    # MD-09/#23 hierarchy wrappers over existing implementations.
+    status_parser = subparsers.add_parser("status", help="tool availability + optional project summary as JSON")
+    status_parser.add_argument("--project", default=None, help="project slug or directory path")
+    plan_parser = subparsers.add_parser("plan", help="dry-run: planned distill actions per video, writes nothing")
+    plan_parser.add_argument("project", help="project slug under <media-root>/projects/ or a project directory")
+    verify_parser = subparsers.add_parser("verify", help="alias of validate: validate a playlist manifest")
+    verify_parser.add_argument("manifest", type=Path)
+    sync_parser = subparsers.add_parser("sync", help="delegate to course-sync with all following arguments")
+    sync_parser.add_argument("sync_args", nargs="*", help="course-sync arguments (--repo/--gate/--playlist/--course-config/--workdir)")
+    discover_parser = subparsers.add_parser("discover", help="read-only scan of a media root for new downloads")
+    discover_parser.add_argument("media_root", type=Path)
+    index_parser = subparsers.add_parser("index", help="generate portable second-brain indexes into a course repo")
+    index_parser.add_argument("repo", type=Path)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "watch":
@@ -511,6 +525,56 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print(f"gate-ok: {args.gate}")
             return 0
+        if args.command == "status":
+            report: dict = {"tools": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe", "tesseract", "yt-dlp")}}
+            if args.project:
+                proj = _resolve_project(args.project, None)
+                manifest = _read_json(proj / "manifests" / "playlist.json")
+                report["project"] = {"name": proj.name, "videos": len(manifest.get("videos", [])) if isinstance(manifest, dict) else 0}
+            _emit(json.dumps(report, sort_keys=True))
+            return 0 if report["tools"]["ffmpeg"] and report["tools"]["ffprobe"] else 1
+
+        if args.command == "plan":
+            proj = _resolve_project(args.project, None)
+            manifest = _read_json(proj / "manifests" / "playlist.json")
+            errors = validate_manifest(manifest)
+            if errors:
+                for error in errors:
+                    _emit(f"invalid: {error}", err=True)
+                return 1
+            actions = []
+            for video in manifest.get("videos", []):
+                vid = video["id"]
+                if (proj / "transcripts" / f"{vid}.it.json").is_file():
+                    action = "skip-cached"
+                elif _subtitle_files(proj / "input", vid):
+                    action = "distill"
+                else:
+                    action = "missing-input"
+                actions.append({"id": vid, "action": action})
+            _emit(json.dumps({"project": proj.name, "actions": actions}, sort_keys=True))
+            return 0
+
+        if args.command == "discover":
+            new, pending = _discover_downloads(args.media_root, set())
+            def _clean(entry: dict) -> dict:
+                return {"id": entry.get("id"), "title": entry.get("title"), "url": entry.get("url"),
+                        "mp4_name": Path(entry["mp4"]).name if entry.get("mp4") else None,
+                        "srt_name": Path(entry["srt"]).name if entry.get("srt") else None}
+            _emit(json.dumps({"new": [_clean(e) for e in new], "pending": [_clean(e) for e in pending]}, sort_keys=True))
+            return 0
+
+        if args.command == "index":
+            from .indexes import generate_second_brain_indexes
+
+            _emit(json.dumps(generate_second_brain_indexes(args.repo), sort_keys=True, default=str))
+            return 0
+
+        if args.command == "sync":
+            from .course_sync import main as _course_sync_main
+
+            return _course_sync_main(args.sync_args or [])
+
         if args.command == "doctor":
             import subprocess
 
@@ -535,8 +599,8 @@ def main(argv: list[str] | None = None) -> int:
             _emit(json.dumps(report, sort_keys=True))
             return 0 if report["ffmpeg"]["path"] and report["ffprobe"]["path"] else 1
 
-        data = _read_json(args.manifest if args.command == "validate" else args.transcript)
-        if args.command == "validate":
+        data = _read_json(args.manifest if args.command in ("validate", "verify") else args.transcript)
+        if args.command in ("validate", "verify"):
             errors = validate_manifest(data)
             if errors:
                 for error in errors:

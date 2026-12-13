@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .asr import transcribe_audio
 from .cli import _error_label, _gate_source_url, _scope_url
-from .contracts import PROCESSING_STAGES, processing_fingerprint, source_entry, validate_source_entry
+from .contracts import PROCESSING_STAGES, processing_fingerprint, source_entry, stage_staleness, validate_source_entry
 from .rights_gate import check_enqueue
 
 def topic_for(title: str, config: dict | None = None) -> tuple[str, list[str]]:
@@ -146,6 +146,15 @@ def _apply_attempt(rec: dict, entry: dict, config: dict | None) -> dict:
     incoming_hash = entry.get("transcript_hash")
     fingerprint = _attempt_fingerprint(entry, config, origin=incoming_origin or "none", artifact_hash=incoming_hash or "")
     rec["attempt_fingerprint"] = fingerprint
+    stale_stages = stage_staleness(rec, {
+        "transcript_hash": incoming_hash, "artifact_hash": incoming_hash,
+        "origin": incoming_origin,
+        "config_fingerprint": str(entry.get("config_fingerprint", "")) or None,
+    })
+    if stale_stages:
+        rec["stale_stages"] = stale_stages
+    else:
+        rec.pop("stale_stages", None)
     previous_state = rec.get("state")
     if incoming_state is not None:
         rec["state"] = incoming_state
@@ -166,6 +175,7 @@ def _apply_attempt(rec: dict, entry: dict, config: dict | None) -> dict:
         rec["last_success_origin"] = incoming_origin
         rec["last_success_fingerprint"] = fingerprint
         rec.pop("stale", None)
+        rec.pop("stale_stages", None)
     else:
         last_hash = rec.get("last_success_transcript_hash")
         if last_hash:

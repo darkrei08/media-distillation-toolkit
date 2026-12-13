@@ -116,3 +116,16 @@ Dominant in-process cost is per-segment citation hashing; ASR/ffmpeg run as
 subprocesses outside this profile. Fast-Anything (EL4CTEO/fast-anything)
 stays NOT RUN: ledger classifies it dev-only REFERENCE, and the measured
 profile shows no bottleneck that would justify installing it.
+
+## MD-08..15 completion (2026-12-13)
+
+contracts.stage_staleness (per-stage staleness with forward propagation,
+wired into course_sync catalog records as `stale_stages`); CLI hierarchy
+wrappers status/plan/verify/sync/discover/index over existing
+implementations; media_distill.semantic claim layer (categories +
+validate_claim gate, inference flagged); MD-11 code-evidence extraction
+from frame OCR (kind=repository_code, distinct from spoken claims);
+media_distill.indexes cross-course index (identical texts merged,
+same-subject divergent texts preserved for human review) and second-brain
+generated indexes; media_distill.routing fail-closed model policy
+(docs/model-routing.md). All covered by tests/test_md08_15.py.
