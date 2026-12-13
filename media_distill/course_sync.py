@@ -67,7 +67,10 @@ def _read_json(path: Path) -> object:
 
 
 def _write_json(path: Path, value: object) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / (path.name + ".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 
 _STAGE_RANK = {name: i for i, name in enumerate(PROCESSING_STAGES)}
@@ -435,6 +438,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     sub_langs = "|".join(f"{lang}.*" for lang in config.get("languages", ["it", "en"]))
     asr_language = config.get("asr_language")
+    config_fingerprint = hashlib.sha256(
+        json.dumps(config, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
 
     from .cli import main as cli_main
 
@@ -467,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
         pending: list[str] = []
         for entry in entries:
             rec = dict(entry)
+            rec["config_fingerprint"] = config_fingerprint
             srt_path = fetch_subs(entry, input_dir, sub_langs=sub_langs)
             origin = "downloaded"
             if srt_path is None:

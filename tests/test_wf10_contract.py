@@ -55,6 +55,36 @@ def valid_gate(**overrides):
     return record
 
 
+class EnqueueGateTests(unittest.TestCase):
+    def _gate_path(self, root: Path, **overrides) -> Path:
+        path = root / "gate.json"
+        path.write_text(json.dumps(valid_gate(**overrides)), encoding="utf-8")
+        return path
+
+    def test_publication_gate_denied_for_enqueue(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate = self._gate_path(root, intended_use="publication")
+            with mock.patch("media_distill.cli.PinchflatClient") as client:
+                rc = main(["enqueue", "https://www.youtube.com/watch?v=abc123XYZ_-", "--gate", str(gate)])
+            self.assertEqual(rc, 1)
+            client.return_value.submit.assert_not_called()
+
+    def test_private_gate_enqueues(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate = self._gate_path(root)
+            with mock.patch("media_distill.cli.PinchflatClient") as client:
+                client.return_value.submit.return_value = 1
+                rc = main(["enqueue", "https://www.youtube.com/watch?v=abc123XYZ_-", "--gate", str(gate)])
+            self.assertEqual(rc, 0)
+            client.return_value.submit.assert_called_once()
+
+
 class RightsGateTests(unittest.TestCase):
     def test_valid_gate(self):
         ok, reasons, normalized = validate_gate(valid_gate(), NOW)

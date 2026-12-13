@@ -15,7 +15,7 @@ from .manifest import validate_manifest
 from .pinchflat import PinchflatClient, PinchflatError
 from .reconcile import reconcile
 from .subtitles import parse_subtitles
-from .rights_gate import check_enqueue, validate_gate
+from .rights_gate import validate_gate
 from .timed_transcript import parse_timed_transcript, transcript_timed_hash
 from .citations import build_citation
 from .transcript import render_transcript
@@ -426,10 +426,13 @@ def main(argv: list[str] | None = None) -> int:
             from datetime import datetime, timezone
 
             gate_record = _read_json(args.gate)
-            ok, reasons = check_enqueue(gate_record, datetime.now(timezone.utc))
+            ok, reasons, normalized = validate_gate(gate_record, datetime.now(timezone.utc))
             if not ok:
                 for reason in reasons:
                     _emit(f"denied: {reason}", err=True)
+                return 1
+            if normalized.get("intended_use") not in ("private", "internal"):
+                _emit("denied: gate_intended_use_not_acquisition", err=True)
                 return 1
             submitted_urls = [_submitted_url(url) for url in args.urls]
             gate_scope = _scope_url(_gate_source_url(gate_record))
