@@ -205,5 +205,44 @@ class OcrEvidenceRecordTests(unittest.TestCase):
                                 course_id="k", video_id="VID1")
 
 
+class ScreenChangeTests(unittest.TestCase):
+    def test_pure_core_detects_divergence_and_scene_guard_excludes(self) -> None:
+        from media_distill.visual_evidence import screen_changes_from_hashes
+
+        samples = [(0, 0), (5000, 0), (10000, 0xFFFF), (15000, 0xFFFF)]
+        self.assertEqual(screen_changes_from_hashes(samples, max_hamming=10), [10000])
+        self.assertEqual(
+            screen_changes_from_hashes(samples, max_hamming=10, scene_events=[10000], guard_ms=5000), [])
+        self.assertEqual(screen_changes_from_hashes(samples, max_hamming=64), [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required")
+    def test_intra_scene_slide_found_without_scene_cut(self) -> None:
+        from media_distill.visual_evidence import detect_screen_changes, detect_scene_changes
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); frames = root / "fr"; frames.mkdir()
+            for i in range(20):
+                if i < 8:
+                    x, y = 10, 10
+                elif i > 13:
+                    x, y = 190, 110
+                else:
+                    k = (i - 8) / 5; x, y = int(10 + 180 * k), int(10 + 100 * k)
+                vf = f"color=c=white:s=320x180,drawbox=x={x}:y={y}:w=120:h=60:color=black:t=fill"
+                proc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", vf,
+                                       "-frames:v", "1", str(frames / f"f{i:03d}.png")],
+                                      capture_output=True, timeout=120)
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode()[-300:])
+            video = root / "v.mp4"
+            proc = subprocess.run(["ffmpeg", "-y", "-v", "error", "-framerate", "2", "-i",
+                                   str(frames / "f%03d.png"), "-c:v", "mpeg4", "-pix_fmt", "yuv420p", str(video)],
+                                  capture_output=True, timeout=300)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode()[-300:])
+            self.assertEqual(detect_scene_changes(video), [])
+            changes = detect_screen_changes(video, interval_ms=1000)
+            self.assertTrue(changes, "gradual intra-scene slide must be detected")
+            self.assertTrue(all(3000 <= c <= 7000 for c in changes), changes)
+
+
 if __name__ == "__main__":
     unittest.main()

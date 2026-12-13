@@ -9,6 +9,7 @@ capabilities of that skill are out of scope.
 from __future__ import annotations
 
 import hashlib
+import tempfile
 import json
 import shutil
 import subprocess
@@ -152,6 +153,56 @@ def detect_scene_changes(video: Path, *, threshold: float = 0.4, max_events: int
         if len(times) >= max_events:
             break
     return times
+
+
+def screen_changes_from_hashes(samples: list[tuple[int, int]], *, max_hamming: int = 10,
+                                scene_events: list[int] | tuple[int, ...] = (),
+                                guard_ms: int = 0) -> list[int]:
+    """Pure core: timestamps where consecutive sampled aHashes diverge.
+
+    A sample is dropped when it falls within guard_ms of a known scene
+    cut, so intra-scene screen changes never duplicate scene events.
+    Timestamps are the sampled (approximate) positions, not frame-accurate.
+    """
+    _bounded_int("max_hamming", max_hamming, 0, 64)
+    _bounded_int("guard_ms", guard_ms, 0, 3600000)
+    events: list[int] = []
+    out: list[int] = []
+    for (prev_ms, prev_hash), (cur_ms, cur_hash) in zip(samples, samples[1:]):
+        if hamming(int(prev_hash), int(cur_hash)) <= max_hamming:
+            continue
+        if any(abs(cur_ms - e) <= guard_ms for e in scene_events):
+            continue
+        out.append(int(cur_ms))
+    return out
+
+
+def detect_screen_changes(video: Path, *, interval_ms: int = 5000, max_hamming: int = 10,
+                          max_events: int = 20, max_samples: int = 240) -> list[int]:
+    """Intra-scene screen-content changes (MD-VIS-03/#39): sample frames at a
+    fixed interval, compare consecutive average hashes, and report changes
+    that ffmpeg scene cuts do not already explain. Bounded and stdlib-only
+    (ffmpeg + aHash); sample timestamps are approximate (i * interval_ms).
+    """
+    ffmpeg = _require("ffmpeg")
+    _bounded_int("interval_ms", interval_ms, 100, 3600000)
+    _bounded_int("max_hamming", max_hamming, 0, 64)
+    _bounded_int("max_events", max_events, 1, 1000)
+    _bounded_int("max_samples", max_samples, 1, 1000)
+    scenes = detect_scene_changes(video, max_events=max_events)
+    samples: list[tuple[int, int]] = []
+    with tempfile.TemporaryDirectory(prefix="screen-samples-") as td:
+        pattern = str(Path(td) / "frame%04d.png")
+        vf = f"fps={1000 / interval_ms},scale=320:-2"
+        proc = _run([ffmpeg, "-y", "-v", "error", "-i", str(video),
+                     "-vf", vf, "-frames:v", str(max_samples), pattern])
+        if proc.returncode != 0:
+            raise VisualEvidenceError(f"screen sampling failed: {_err(proc)}")
+        for i, frame in enumerate(sorted(Path(td).glob("frame*.png"))):
+            samples.append((i * interval_ms, frame_average_hash(frame)))
+    changes = screen_changes_from_hashes(samples, max_hamming=max_hamming,
+                                         scene_events=scenes, guard_ms=interval_ms)
+    return changes[:max_events]
 
 
 def frame_average_hash(image_path: Path) -> int:
