@@ -38,8 +38,13 @@ Adapter: `scripts/faster_whisper_adapter.py`, CPU int8, VAD on, language `it`.
 Default for CI fallback stays `small` (`COURSE_ASR_MODEL`). Technical-term accuracy on the 8 window terms (jwt, bearer, token, login,
 server, autenticazione, sicurezza, loggato): `small` 4/8 and `base` 4/8 —
 both mishear "JWT Bearer" (e.g. "GVT Beerer"), so global WER understates
-terminology risk on code-heavy speech. NOT RUN: GPU
-FP16/INT8, batched inference, whisper.cpp quantized, WhisperX. Dependency
+terminology risk on code-heavy speech. Batched row 2026-12-13 (same 45 s fixture, base int8, crude rolling-caption
+reference so WER is not wave-2-comparable): standard 3248 ms WER 0.788,
+BatchedInferencePipeline batch_size=8 2531 ms WER 0.786 (~22% faster, WER
+unchanged). NOT RUN: GPU FP16/INT8 (no GPU device on operator host:
+`/dev/nvidia*` absent, `nvidia-smi` not found, verified 2026-12-13),
+whisper.cpp quantized (binary not installed), WhisperX (torch-heavy,
+alignment gain unjustified against measured WER). Dependency
 gotcha measured: `faster-whisper 1.2.1` calls `av.open(..., metadata_errors=...)`,
 removed in PyAV 19; the CI workflow pins `av==16.0.1` (verified working here).
 
@@ -92,4 +97,22 @@ the fixture video, nothing committed):
 | `media-distill run` again (cache skip) | rc 0, skipped | 0.004 s |
 
 NOT VERIFIED: live CI ingestion (YouTube bot-wall from GitHub IPs, see rights
-docs), GPU paths, full-catalog timings. Fast-Anything profiling: NOT RUN.
+docs), GPU paths, full-catalog timings.
+
+MD-PERF-01 profile 2026-12-13 (cProfile over `cli run` cold distill of the
+real 2722-segment lesson-01 SRT, operator host; cProfile inflates per-call
+costs, treat as shape not absolute):
+
+| Stage | Cumulative |
+| --- | --- |
+| Cold `run` wall (under profiler) | 1058 ms |
+| nt1_lite (8183 calls, citation hashing path) | 532 ms |
+| build_citation (2722 calls) | 508 ms |
+| transcript_timed_hash | 249 ms |
+| SRT parse | 229 ms |
+| Cache-skip rerun (no profiler) | 3 ms |
+
+Dominant in-process cost is per-segment citation hashing; ASR/ffmpeg run as
+subprocesses outside this profile. Fast-Anything (EL4CTEO/fast-anything)
+stays NOT RUN: ledger classifies it dev-only REFERENCE, and the measured
+profile shows no bottleneck that would justify installing it.
