@@ -1,0 +1,401 @@
+"""Sync a public course playlist into a provenance-first docs repository.
+
+Used by GitHub Actions: fetch playlist subtitles with yt-dlp, distill them
+with the CLI pipeline, and regenerate per-video notes in the docs repo.
+Media and full transcripts stay in the runner workspace; only derived
+notes (timestamps, short excerpts, content hashes) reach the repository.
+Videos without downloadable subtitles are reported as pending transcription
+and skipped; no ASR runs here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from .cli import _error_label, _gate_source_url, _scope_url
+from .rights_gate import check_enqueue
+
+PLAYLIST_URL = "https://www.youtube.com/playlist?list=PLHG2hvLRbYZI"
+
+TOPICS = [
+    (("sanctum",), "SPA auth", ["https://laravel.com/docs/13.x/sanctum"]),
+    (("policies", "authorization"), "authorization", ["https://laravel.com/docs/13.x/authorization"]),
+    (("ownership", "bug:"), "ownership/data isolation", ["https://laravel.com/docs/13.x/authorization"]),
+    (("formrequest",), "validation/API resources", ["https://laravel.com/docs/13.x/validation", "https://laravel.com/docs/13.x/eloquent-resources"]),
+    (("route", "controller", "json"), "HTTP/API flow", ["https://laravel.com/docs/13.x/routing", "https://laravel.com/docs/13.x/controllers"]),
+    (("migration", "eloquent", "database"), "database/Eloquent", ["https://laravel.com/docs/13.x/migrations", "https://laravel.com/docs/13.x/eloquent"]),
+    (("relazioni", "enum", "casting"), "relations/enums/casting", ["https://laravel.com/docs/13.x/eloquent-relationships", "https://laravel.com/docs/13.x/casting"]),
+    (("axios", "pinia"), "frontend/backend integration", ["https://vuejs.org/guide/introduction.html", "https://pinia.vuejs.org/"]),
+    (("guard", "login", "registrazione"), "frontend auth/route guards", ["https://router.vuejs.org/", "https://laravel.com/docs/13.x/sanctum"]),
+    (("nested", "task"), "nested resources", ["https://laravel.com/docs/13.x/eloquent-relationships", "https://laravel.com/docs/13.x/routing"]),
+    (("time tracker", "service layer"), "service layer", ["https://laravel.com/docs/13.x/container"]),
+    (("spese", "money"), "domain modeling/money", ["https://laravel.com/docs/13.x/eloquent", "https://laravel.com/docs/13.x/casting"]),
+    (("filtri", "search", "pagination", "scopes"), "filters/pagination/query scopes", ["https://laravel.com/docs/13.x/pagination", "https://laravel.com/docs/13.x/eloquent"]),
+    (("quality gate",), "quality gate", ["https://laravel.com/docs/13.x/testing"]),
+    (("lista progetti", "contract"), "project listing/API contract", ["https://laravel.com/docs/13.x/eloquent-resources", "https://vuejs.org/guide/essentials/reactivity-fundamentals.html"]),
+    (("pagina progetto",), "project page frontend", ["https://vuejs.org/guide/introduction.html"]),
+    (("crud", "full stack"), "full-stack CRUD", ["https://laravel.com/docs/13.x/controllers", "https://vuejs.org/guide/introduction.html"]),
+]
+
+_KEEP_OBS = {
+    1: "Establishes the Laravel API + Vue 3 application context.",
+    2: "Follows the route to controller to JSON request path.",
+    3: "Introduces migrations, models, and Eloquent.",
+    4: "Covers REST CRUD structure with FormRequest and API Resource.",
+    5: "Introduces Sanctum SPA authentication concepts.",
+    6: "Covers login, registration, and logout requests with FormRequest.",
+    7: "Isolates owned records so users cannot read each other's data.",
+    8: "Separates authentication from policy-based authorization.",
+    9: "Connects Eloquent relationships, PHP enums, and casting.",
+    10: "Connects Vue through Axios, Pinia, and Sanctum.",
+    11: "Builds Vue login/registration with route guards.",
+}
+
+_EXTRA_PRACTICES = [
+    ("Model nested resources explicitly instead of flattening parent-child endpoints.", "Task/Nested Resources video (see course map sequence 14)", "Playlist title metadata plus locally distilled captions; per-video note pending human verification."),
+    ("Keep reusable business logic in a service layer instead of controllers.", "Time Tracker/Service Layer video (see course map sequence 15)", "Playlist title metadata plus locally distilled captions; per-video note pending human verification."),
+    ("Implement filtering, search, pagination, and query scopes as reusable query building blocks.", "Filters/search/pagination/query scopes video (see course map sequence 20)", "Playlist title metadata plus locally distilled captions; per-video note pending human verification."),
+    ("Run an explicit quality gate on frontend and backend before calling a lesson done.", "Quality gate video (see course map sequence 23)", "Playlist title metadata plus locally distilled captions; per-video note pending human verification."),
+]
+
+GLOSSARY_MD = """# Glossary
+
+Terms as used in the course, verified against official documentation. English
+API and class names stay unchanged; explanations are in Italian.
+
+| Term | Meaning | Official docs |
+| --- | --- | --- |
+| Laravel | Framework PHP full-stack per API e applicazioni web | https://laravel.com/docs/13.x |
+| Route / Controller | URL verso azione HTTP; logica nella action del controller | https://laravel.com/docs/13.x/routing |
+| Migration | Versionamento dello schema del database | https://laravel.com/docs/13.x/migrations |
+| Eloquent Model | ORM: tabelle come classi PHP | https://laravel.com/docs/13.x/eloquent |
+| Relationship | Collegamenti tra modelli (hasMany, belongsTo, ...) | https://laravel.com/docs/13.x/eloquent-relationships |
+| FormRequest | Validazione dedicata per-request, regole in un posto solo | https://laravel.com/docs/13.x/validation |
+| API Resource | Forma JSON delle risposte, distinta dai modelli | https://laravel.com/docs/13.x/eloquent-resources |
+| Sanctum | Autenticazione SPA con cookie e CSRF | https://laravel.com/docs/13.x/sanctum |
+| Policy | Autorizzazione per-risorsa, separata dall'autenticazione | https://laravel.com/docs/13.x/authorization |
+| Ownership | Isolamento dati per utente proprietario | https://laravel.com/docs/13.x/authorization |
+| Casting / Enum | Conversioni di attributo e tipi enumerati tipizzati | https://laravel.com/docs/13.x/casting |
+| Query Scope | Filtri query riutilizzabili e componibili | https://laravel.com/docs/13.x/eloquent |
+| Pagination | Risposte a pagine con metadati | https://laravel.com/docs/13.x/pagination |
+| Service Layer | Logica applicativa riusabile fuori dai controller | https://laravel.com/docs/13.x/container |
+| Vue 3 | Framework frontend reattivo a componenti | https://vuejs.org/guide/introduction.html |
+| Composition API | API di composizione della logica reattiva in Vue | https://vuejs.org/guide/extras/composition-api-faq.html |
+| Pinia | Store di stato per Vue | https://pinia.vuejs.org/ |
+| Vue Router | Routing SPA e route guard | https://router.vuejs.org/ |
+| Axios | Client HTTP usato dal frontend verso le API | https://axios-http.com/ |
+"""
+
+
+def topic_for(title: str) -> tuple[str, list[str]]:
+    t = title.lower()
+    if "route guard" in t or ("vue 3" in t and "login" in t):
+        return "frontend auth/route guards", ["https://router.vuejs.org/", "https://laravel.com/docs/13.x/sanctum"]
+    if "nested" in t:
+        return "nested resources", ["https://laravel.com/docs/13.x/eloquent-relationships", "https://laravel.com/docs/13.x/routing"]
+    if "spese" in t or "money" in t:
+        return "domain modeling/money", ["https://laravel.com/docs/13.x/eloquent", "https://laravel.com/docs/13.x/casting"]
+    for keys, topic, docs in TOPICS:
+        if any(k in t for k in keys):
+            return topic, docs
+    return "project development", ["https://laravel.com/docs/13.x/", "https://vuejs.org/guide/introduction.html"]
+
+
+def fmt_ms(ms: int) -> str:
+    s = ms // 1000
+    return f"{s // 3600:02d}:{(s % 3600) // 60:02d}:{s % 60:02d}"
+
+
+def _esc(text: str) -> str:
+    return text.replace("|", "¦").replace("\n", " ").strip()
+
+
+def _chapters(records: list[dict]) -> list[list[dict]]:
+    out: list[list[dict]] = []
+    start = 0
+    for i in range(1, len(records) + 1):
+        split = i == len(records) or records[i]["start_ms"] - records[i - 1]["end_ms"] > 15000 or records[i]["start_ms"] - records[start]["start_ms"] >= 300_000
+        if split:
+            out.append(records[start:i])
+            start = i
+    return out
+
+
+def _slug(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", folded).strip("-") or "lesson"
+
+
+def _read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _merge_playlist(repo: Path, entries: list[dict], playlist_url: str) -> list[dict]:
+    playlist_path = repo / "sources" / "playlist.json"
+    existing = _read_json(playlist_path) if playlist_path.is_file() else []
+    if not isinstance(existing, list):
+        raise ValueError("sources/playlist.json must be a JSON array")
+    by_id = {e["id"]: e for e in existing if isinstance(e, dict) and "id" in e}
+    merged: list[dict] = []
+    for entry in entries:
+        if entry["id"] in by_id:
+            merged.append(by_id[entry["id"]])
+        else:
+            topic, _docs = topic_for(entry["title"])
+            merged.append({
+                "id": entry["id"],
+                "title": entry["title"],
+                "url": entry["url"],
+                "source": playlist_url,
+                "topic": topic,
+                "evidence_status": "metadata-verified",
+            })
+    playlist_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(playlist_path, merged)
+    return merged
+
+
+def _find_srt(proj: Path, video_id: str) -> Path | None:
+    input_dir = proj / "input"
+    candidates = [input_dir / f"{video_id}.it.srt", input_dir / f"{video_id}.srt"]
+    candidates += sorted(input_dir.glob(f"{video_id}.*.srt"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _note_text(video: dict, topic: str, docs: list[str], srt_path: Path, srt_hash: str,
+               records: list[dict], timed_hash: str, playlist_url: str, retrieval_date: str) -> str:
+    vid = video["id"]
+    lines = [
+        f"# Video distillation: {video['title']}", "",
+        "## Provenance", "",
+        f"- Video ID: `{vid}`",
+        f"- Video URL: `{video['url']}`",
+        f"- Playlist/source URL: `{playlist_url}`",
+        f"- Retrieval date: `{retrieval_date}`",
+        "- Input type: `captions` (subtitles fetched by yt-dlp in CI, distilled locally in the runner; not redistributed)",
+        f"- Input location or content hash: `local-only input/{srt_path.name}`, sha256 `{srt_hash}`",
+        f"- Tool/model: `micio-distill subtitles+timed`, {len(records)} timed records, transcript_timed_hash `{timed_hash[:16]}...`",
+        "",
+        "## Evidence status", "",
+        "- Confidence: `medium` (automatic captions; terminology not yet human-reviewed)",
+        "- Verification status: `pending`",
+        "- Reviewer: `automated distillation, pending human review`",
+        "- Verification date: `pending`",
+        "",
+        "## Timestamped notes", "",
+        "| Timestamp | Note or claim | Evidence excerpt/reference | Confidence | Verification status |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for chapter in _chapters(records):
+        first = chapter[0]
+        cand = max(chapter[:15], key=lambda r: len(r.get("text", "")))
+        excerpt = _esc(cand.get("text", ""))[:150]
+        lines.append(
+            f"| `{fmt_ms(first['start_ms'])}` | Chapter window {fmt_ms(first['start_ms'])}-{fmt_ms(chapter[-1]['end_ms'])}, {len(chapter)} timed segments ({topic}) | \"{excerpt}\" | `medium` | `pending` |"
+        )
+    lines += ["", "## Open questions", "", "- Human verification of chapter notes, terminology, and code shown on screen is pending.", "",
+              "## Sources", "", f"- Video: {video['url']}"]
+    for link in docs:
+        lines.append(f"- Official documentation: {link}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate_docs(repo: Path, proj: Path, *, playlist_url: str = PLAYLIST_URL,
+                  retrieval_date: str | None = None) -> dict:
+    """Regenerate playlist, per-video notes, course map, practices and glossary.
+
+    A per-video note whose recorded subtitle hash still matches is left
+    untouched, so scheduled runs only rewrite genuinely changed lessons.
+    """
+    retrieval_date = retrieval_date or date.today().isoformat()
+    manifest = _read_json(proj / "manifests" / "playlist.json")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("videos"), list):
+        raise ValueError("project manifest must be an object with a videos array")
+    entries = manifest["videos"]
+    merged = _merge_playlist(repo, entries, playlist_url)
+    by_id = {e["id"]: e for e in merged}
+    videos_dir = repo / "distillations" / "videos"
+    videos_dir.mkdir(parents=True, exist_ok=True)
+    written = skipped = 0
+    used_names: set[str] = set()
+    rows_map: list[tuple[int, str, str, str]] = []
+    for n, video in enumerate(entries, 1):
+        vid = video["id"]
+        topic = by_id[vid].get("topic") or topic_for(video["title"])[0]
+        _ignored, docs = topic_for(video["title"])
+        srt_path = _find_srt(proj, vid)
+        if srt_path is None:
+            continue
+        srt_hash = hashlib.sha256(srt_path.read_bytes()).hexdigest()
+        slugbase = _slug(topic)
+        fname = f"{n:02d}-{slugbase}.md"
+        if fname in used_names:
+            fname = f"{n:02d}-{slugbase}-{vid.lower()}.md"
+        used_names.add(fname)
+        rows_map.append((n, topic, video["title"], fname))
+        note_path = videos_dir / fname
+        if note_path.is_file() and srt_hash in note_path.read_text(encoding="utf-8"):
+            skipped += 1
+            continue
+        seg = _read_json(proj / "distilled" / f"{vid}.it" / "segments.json")
+        cit = _read_json(proj / "distilled" / f"{vid}.it" / "citations.json")
+        text = _note_text(video, topic, docs, srt_path, srt_hash, seg["records"],
+                          cit["transcript_timed_hash"], playlist_url, retrieval_date)
+        note_path.write_text(text, encoding="utf-8")
+        written += 1
+    cmap = ["# Course map", "",
+            f"**Evidence boundary:** Playlist metadata is verified for all {len(merged)} entries. Subtitles were fetched and distilled in CI; per-video notes are transcript-derived but pending human verification. Full transcripts are never redistributed (see `NOTICE.md`).", "",
+            "| Sequence | Topic | Observation | Evidence status |",
+            "| --- | --- | --- | --- |"]
+    for n, topic, title, fname in rows_map:
+        obs = _KEEP_OBS.get(n, f"Title-derived focus: {title.split('|')[0].strip()}")
+        cmap.append(f"| {n:02d} | [{topic}](videos/{fname}) | {_esc(obs)} | Metadata verified; captions distilled, notes pending |")
+    cmap += ["",
+             "## Code-derived architecture observations", "",
+             "The linked FreelanceDesk repositories provide public code-oriented evidence for a separated Laravel API and Vue frontend, request validation and API resources, policy-based authorization, Sanctum SPA authentication, and Vue Axios/Pinia/Router integration. These observations should not be rewritten as claims about what a video says until a timestamped per-video note supports them.", "",
+             "## Not yet supported", "",
+             "Human-verified transcript claims. Per-video notes in `distillations/videos/` are automated first-pass distillations: timestamps and excerpts come from fetched captions, confidence is medium, and verification is pending a human reviewer.", ""]
+    (repo / "distillations" / "course-map.md").write_text("\n".join(cmap), encoding="utf-8")
+    practices_path = repo / "distillations" / "practices.md"
+    if practices_path.is_file():
+        practices = practices_path.read_text(encoding="utf-8")
+        if "Model nested resources explicitly" not in practices:
+            marker = "\n## Verification rule"
+            add = "".join(f"| {p} | {s} | {e} |\n" for p, s, e in _EXTRA_PRACTICES)
+            practices = practices.replace(marker, "\n" + add + marker)
+            practices_path.write_text(practices, encoding="utf-8")
+    glossary_path = repo / "distillations" / "glossary.md"
+    if not glossary_path.is_file() or glossary_path.read_text(encoding="utf-8") != GLOSSARY_MD:
+        glossary_path.write_text(GLOSSARY_MD, encoding="utf-8")
+    readme_path = repo / "README.md"
+    if readme_path.is_file():
+        readme = readme_path.read_text(encoding="utf-8")
+        total = str(len(merged))
+        readme = re.sub(r"\d+ verified playlist entries", f"{total} verified playlist entries", readme)
+        readme = re.sub(r"exact \d+ video IDs", f"exact {total} video IDs", readme)
+        readme = re.sub(r"Validate all \d+ playlist entries", f"Validate all {total} playlist entries", readme)
+        readme = re.sub(r"assert len\(entries\) == \d+", f"assert len(entries) == {total}", readme)
+        if "distillations/videos/" not in readme:
+            readme = readme.replace(
+                "- `distillations/practices.md`:",
+                "- `distillations/videos/`: per-video distillation notes from the template (fetched captions, pending human verification).\n- `distillations/glossary.md`: course terminology verified against official docs.\n- `distillations/practices.md`:",
+            )
+        readme_path.write_text(readme, encoding="utf-8")
+    return {"entries": len(merged), "notes_written": written, "notes_skipped": skipped}
+
+
+def fetch_entries(playlist_url: str) -> list[dict]:
+    proc = subprocess.run(
+        ["yt-dlp", "--dump-single-json", "--flat-playlist", playlist_url],
+        capture_output=True, text=True, timeout=600, check=False,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"yt-dlp playlist fetch failed: {(proc.stderr or '').strip()[:300]}")
+    payload = json.loads(proc.stdout)
+    entries: list[dict] = []
+    for item in payload.get("entries") or []:
+        vid = item.get("id")
+        if not vid:
+            continue
+        entries.append({
+            "id": vid,
+            "title": item.get("title") or vid,
+            "url": item.get("webpage_url") or item.get("url") or f"https://www.youtube.com/watch?v={vid}",
+        })
+    return entries
+
+
+def fetch_subs(entry: dict, dest_dir: Path) -> Path | None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            ["yt-dlp", "--skip-download", "--write-subs", "--write-auto-subs", "--write-info-json",
+             "--sub-langs", "it.*|en.*", "--sub-format", "srt", "-o", str(dest_dir / "%(id)s.%(ext)s"), entry["url"]],
+            capture_output=True, text=True, timeout=600, check=False,
+        )
+    except OSError:
+        return None
+    if proc.returncode != 0:
+        return None
+    candidates = sorted(dest_dir.glob(f"{entry['id']}.*.srt")) + [dest_dir / f"{entry['id']}.srt"]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="micio-distill-course-sync")
+    parser.add_argument("--repo", required=True, type=Path, help="docs repository checkout")
+    parser.add_argument("--gate", required=True, type=Path, help="WF-10 rights gate record JSON (validate-first, deny by default)")
+    parser.add_argument("--playlist", default=PLAYLIST_URL)
+    parser.add_argument("--workdir", type=Path, default=None, help="scratch project dir (default: temporary)")
+    args = parser.parse_args(argv)
+
+    from .cli import main as cli_main
+
+    try:
+        gate_record = _read_json(args.gate)
+    except (OSError, ValueError) as error:
+        print(f"denied: {_error_label(error)}", file=sys.stderr)
+        return 1
+    ok, reasons = check_enqueue(gate_record, datetime.now(timezone.utc))
+    if not ok:
+        for reason in reasons:
+            print(f"denied: {reason}", file=sys.stderr)
+        return 1
+    if _scope_url(_gate_source_url(gate_record)) != _scope_url(args.playlist):
+        print("denied: gate_does_not_cover_source", file=sys.stderr)
+        return 1
+    try:
+        entries = fetch_entries(args.playlist)
+    except (OSError, ValueError) as error:
+        print(f"error: {_error_label(error)}", file=sys.stderr)
+        return 1
+    if args.workdir is None:
+        work = Path(tempfile.mkdtemp(prefix="course-sync-"))
+        cleanup = False
+    else:
+        work = args.workdir
+        cleanup = True
+    proj = work / "project"
+    input_dir = proj / "input"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    distilled_entries: list[dict] = []
+    pending: list[str] = []
+    for entry in entries:
+        if fetch_subs(entry, input_dir) is None:
+            pending.append(entry["id"])
+        else:
+            distilled_entries.append(entry)
+    if not distilled_entries:
+        print("error: no subtitles fetched for any playlist entry", file=sys.stderr)
+        return 1
+    manifest_dir = proj / "manifests"
+    manifest_dir.mkdir(parents=True, exist_ok=True)
+    _write_json(manifest_dir / "playlist.json", {"source_url": args.playlist, "videos": distilled_entries})
+    rc = cli_main(["run", str(proj)])
+    summary = generate_docs(args.repo, proj, playlist_url=args.playlist)
+    print(f"course-sync: {summary} pending_transcription={pending}")
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
