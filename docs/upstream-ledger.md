@@ -35,7 +35,10 @@ Adapter: `scripts/faster_whisper_adapter.py`, CPU int8, VAD on, language `it`.
 | `small` int8 | 0.1783 | 0.1327 | 117 | 30.67 s | 0.681 | 668484 KiB |
 | `base` int8 | 0.3178 | 0.1833 | 111 | 7.95 s | 0.177 | 668484 KiB |
 
-Default for CI fallback stays `small` (`COURSE_ASR_MODEL`). NOT RUN: GPU
+Default for CI fallback stays `small` (`COURSE_ASR_MODEL`). Technical-term accuracy on the 8 window terms (jwt, bearer, token, login,
+server, autenticazione, sicurezza, loggato): `small` 4/8 and `base` 4/8 —
+both mishear "JWT Bearer" (e.g. "GVT Beerer"), so global WER understates
+terminology risk on code-heavy speech. NOT RUN: GPU
 FP16/INT8, batched inference, whisper.cpp quantized, WhisperX. Dependency
 gotcha measured: `faster-whisper 1.2.1` calls `av.open(..., metadata_errors=...)`,
 removed in PyAV 19; the CI workflow pins `av==16.0.1` (verified working here).

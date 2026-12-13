@@ -33,3 +33,17 @@ Full map: issue #33.
 - [ ] MD-KB-01 cross-course claim validation in CI (#47)
 - [ ] MD-CANARY-01 live CI canary NOT VERIFIED (YouTube bot-wall) (#48)
 - [ ] Operator decisions pending: merge PR #34 + course PR #1 into dev; repo rename `miciodev-distill`; optional CI cookies lane
+
+
+## Wave 3 (2026-12-13): correctness, multi-course, conditional merge
+
+- [x] Real multi-course isolation in course_sync (catalog/ + courses/<id>/ views, lessons, progress.json); two-course integration test incl. reorder/partial/restart subprocess
+- [x] Case-safe source identity (_safe_stem: lowercase passthrough, hash suffix otherwise, traversal rejected)
+- [x] Attempt vs last-success state separation + full processing_fingerprint; stale flag on config/model change
+- [x] Evidence contract aligned (validate_evidence == evidence_record; OCR linked to source frame; creator attribution requires source-kind evidence)
+- [x] Publication safety: direct-download cron workflow deleted; CI contents:read, pinned toolkit SHA, validation+tests only
+- [x] Real MicioDev migration completed (24/24/24, validator PASS, catalog/migration-report.json); remote rename NOT executed (operator-only)
+- [x] Wheel smoke PASS in clean venv (media-distill doctor, python -m media_distill.asr_adapter); av==16.0.1 documented
+- [x] Visual/OCR hardening (streaming hash, atomic writes, bounds, exact raw OCR) + hybrid dedup (sha256 + ahash + OCR fingerprint)
+- [x] Human-edited preservation (<!-- human-edited --> marker) for notes and glossary
+- [ ] Merge authorization/gates: independent review + CI on exact HEADs, then conditional merge to dev (no main promotion, no rename)
