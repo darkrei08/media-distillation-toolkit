@@ -105,3 +105,21 @@ class RunCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DoctorTests(unittest.TestCase):
+    def test_doctor_emits_json_report(self) -> None:
+        import io
+        import json as _json
+        from contextlib import redirect_stdout
+
+        from media_distill.cli import main
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = main(["doctor"])
+        report = _json.loads(out.getvalue().strip())
+        for tool in ("ffmpeg", "ffprobe", "tesseract", "yt-dlp"):
+            self.assertIn(tool, report)
+            self.assertIn("path", report[tool])
+        self.assertIn(rc, (0, 1))

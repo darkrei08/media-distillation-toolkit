@@ -19,7 +19,7 @@ parser.add_argument('--input', required=True)
 parser.add_argument('--output', required=True)
 args = parser.parse_args()
 assert Path(args.input).is_file()
-Path(args.output).write_text(json.dumps({'language': 'it', 'segments': [{'start': 1.25, 'end': 2.5, 'text': ' Ciao  mondo '}]}) + '\\n', encoding='utf-8')
+Path(args.output).write_text(json.dumps({'language': 'it', 'segments': [{'start': 1.25, 'start_ms': 1250, 'end': 2.5, 'end_ms': 2500, 'text': ' Ciao  mondo '}]}) + '\\n', encoding='utf-8')
 """
 
 MALFORMED_ADAPTER = """
@@ -61,7 +61,7 @@ class ASRTests(unittest.TestCase):
 
         result = transcribe_audio(self.audio, self.output, self.command(VALID_ADAPTER))
 
-        self.assertEqual(result, {"language": "it", "segments": [{"start": 1.25, "end": 2.5, "text": " Ciao  mondo "}]})
+        self.assertEqual(result, {"language": "it", "segments": [{"start": 1.25, "start_ms": 1250, "end": 2.5, "end_ms": 2500, "text": " Ciao  mondo "}]})
         self.assertEqual(json.loads(self.output.read_text(encoding="utf-8")), result)
 
     def test_missing_audio_is_rejected_without_creating_output(self) -> None:
