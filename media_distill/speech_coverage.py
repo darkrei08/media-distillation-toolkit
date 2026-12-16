@@ -34,6 +34,11 @@ def _sec_to_ms(seconds: float) -> int:
     return int(round(seconds * 1000))
 
 
+class SpeechCoverageError(RuntimeError):
+    """ffprobe/ffmpeg could not produce a trustworthy measurement."""
+
+
+
 @dataclass(frozen=True)
 class Segment:
     """One transcript segment with real backend timestamps (int ms)."""
@@ -63,12 +68,14 @@ class CoverageReport:
     uncovered: list[Interval] = field(default_factory=list)
     low_density_windows: list[dict] = field(default_factory=list)
     invalid_segments: int = 0
+    disposition: str = "ok"
 
     def to_dict(self) -> dict:
         return {
             "audio_duration_ms": self.duration_ms,
             "covered_speech_ms": self.covered_speech_ms,
             "coverage_pct": round(self.coverage_pct, 2),
+            "disposition": self.disposition,
             "invalid_segments": self.invalid_segments,
             "largest_gap_ms": self.largest_gap_ms,
             "low_density_windows": self.low_density_windows,
@@ -149,16 +156,25 @@ def speech_coverage(
     fewer than ``max_words_per_speech_s`` transcribed words per
     speech-second.
     """
+    duration_ms = max(0, duration_ms)
     valid, invalid = validate_segments(segments)
+    # Clamp negative starts to 0, drop empty/backwards intervals, and clamp
+    # ends to the audio duration so totals never exceed it.
     speech_merged = merge_intervals(
-        [i for i in speech if i.duration_ms > 0 and i.end_ms > 0]
+        [
+            Interval(start, end)
+            for i in speech
+            for start, end in [(max(0, i.start_ms), min(i.end_ms, duration_ms))]
+            if end > start
+        ]
     )
-    speech_merged = [
-        Interval(i.start_ms, min(i.end_ms, duration_ms))
-        for i in speech_merged
-        if i.start_ms < duration_ms
-    ]
-    cover = merge_intervals([Interval(s.start_ms, s.end_ms) for s in valid])
+    cover = merge_intervals(
+        [
+            Interval(s.start_ms, min(s.end_ms, duration_ms))
+            for s in valid
+            if s.start_ms < duration_ms
+        ]
+    )
     uncovered = subtract_intervals(speech_merged, cover)
     speech_total = sum(i.duration_ms for i in speech_merged)
     uncovered_total = sum(i.duration_ms for i in uncovered)
@@ -168,7 +184,13 @@ def speech_coverage(
 
     low_density: list[dict] = []
     if window_ms > 0 and speech_total > 0:
-        words = [(s.start_ms, s.end_ms, len(s.text.split())) for s in valid]
+        # Assign each segment's words to the window containing its start,
+        # so a segment straddling a boundary is never counted twice.
+        words = [
+            (s.start_ms, len(s.text.split()))
+            for s in valid
+            if s.start_ms < duration_ms
+        ]
         t = 0
         while t < duration_ms:
             w_end = min(duration_ms, t + window_ms)
@@ -178,7 +200,7 @@ def speech_coverage(
                 if i.end_ms > t and i.start_ms < w_end
             )
             if speech_in >= min_window_speech_ms:
-                n_words = sum(n for a, b, n in words if b > t and a < w_end)
+                n_words = sum(n for a, n in words if t <= a < w_end)
                 density = n_words / (speech_in / 1000.0) if speech_in else 0.0
                 if density < max_words_per_speech_s:
                     low_density.append(
@@ -201,24 +223,64 @@ def speech_coverage(
         uncovered=uncovered,
         low_density_windows=low_density,
         invalid_segments=invalid,
+        disposition="no_speech" if speech_total == 0 else "ok",
     )
+
+
+def _positive_seconds(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 def probe_duration(media_path: str) -> tuple[int, int]:
-    """Return (duration_ms, audio_stream_count) via ffprobe."""
-    proc = subprocess.run(
-        [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration:stream=codec_type",
-            "-of", "json", media_path,
-        ],
-        capture_output=True, text=True, timeout=120, check=False,
+    """Return (duration_ms, audio_stream_count) via ffprobe.
+
+    The first audio stream's duration is preferred over the container
+    format duration. Any probe failure raises SpeechCoverageError;
+    duration 0 is never silently reported for a failed probe.
+    """
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration:stream=codec_type,duration",
+                "-of", "json", media_path,
+            ],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SpeechCoverageError(f"ffprobe failed for {media_path}: {error}") from error
+    if proc.returncode != 0:
+        raise SpeechCoverageError(
+            f"ffprobe failed with exit code {proc.returncode} for {media_path}"
+        )
+    if not (proc.stdout or "").strip():
+        raise SpeechCoverageError(f"ffprobe produced no output for {media_path}")
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as error:
+        raise SpeechCoverageError(f"ffprobe produced invalid JSON for {media_path}: {error}") from error
+    if not isinstance(data, dict):
+        raise SpeechCoverageError(f"ffprobe produced invalid output for {media_path}")
+    streams = data.get("streams") if isinstance(data.get("streams"), list) else []
+    stream_dicts = [s for s in streams if isinstance(s, dict)]
+    audio = sum(1 for s in stream_dicts if s.get("codec_type") == "audio")
+    seconds = next(
+        (d for s in stream_dicts if s.get("codec_type") == "audio" if (d := _positive_seconds(s.get("duration"))) is not None),
+        None,
     )
-    data = json.loads(proc.stdout or "{}")
-    seconds = float(data.get("format", {}).get("duration", 0.0) or 0.0)
-    audio = sum(
-        1 for s in data.get("streams", []) if s.get("codec_type") == "audio"
-    )
+    if seconds is None and stream_dicts:
+        seconds = _positive_seconds(stream_dicts[0].get("duration"))
+    if seconds is None:
+        fmt = data.get("format") if isinstance(data.get("format"), dict) else {}
+        seconds = _positive_seconds(fmt.get("duration"))
+    if seconds is None:
+        raise SpeechCoverageError(f"ffprobe reported no duration for {media_path}")
     return _sec_to_ms(seconds), audio
 
 
@@ -234,11 +296,18 @@ def detect_speech_intervals(
 ) -> list[Interval]:
     """Estimate speech intervals with silencedetect (complement of silence)."""
     filt = f"silencedetect=noise={noise_db}dB:d={min_silence_s}"
-    proc = subprocess.run(
-        ["ffmpeg", "-v", "info", "-i", media_path,
-         "-af", filt, "-f", "null", "-"],
-        capture_output=True, text=True, timeout=1800, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "info", "-i", media_path,
+             "-af", filt, "-f", "null", "-"],
+            capture_output=True, text=True, timeout=1800, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SpeechCoverageError(f"ffmpeg failed for {media_path}: {error}") from error
+    if proc.returncode != 0:
+        raise SpeechCoverageError(
+            f"ffmpeg failed with exit code {proc.returncode} for {media_path}"
+        )
     silences: list[Interval] = []
     cur_ms: int | None = None
     for kind, val in _SILENCE_RE.findall(proc.stderr or ""):

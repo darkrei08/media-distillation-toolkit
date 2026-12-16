@@ -99,6 +99,58 @@ class WatchCommandTests(unittest.TestCase):
             by_id = {r["id"]: r["status"] for r in summary["results"]}
             self.assertEqual(by_id[NEW_ID], "done")
 
+    def test_discover_scrubs_credential_webpage_url(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_root, _proj = _world(Path(tmp))
+            info_path = media_root / "Corso X" / "2026-01-02 Lesson Two" / f"Lesson [{NEW_ID}].info.json"
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            info["webpage_url"] = (
+                f"https://user:secretpass@www.youtube.com/watch?v={NEW_ID}"
+                "&token=abc123&list=PLtest&accessToken=tok456xyz"
+                "&AWSAccessKeyId=AKIAIOSFODNN7EXAMPLE&key=SECRETVALUE&keyword=visible123"
+            )
+            info_path.write_text(json.dumps(info), encoding="utf-8")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["discover", str(media_root)])
+
+            self.assertEqual(rc, 0)
+            raw = out.getvalue()
+            self.assertNotIn("secretpass", raw)
+            self.assertNotIn("abc123", raw)
+            self.assertNotIn("tok456xyz", raw)
+            self.assertNotIn("AKIAIOSFODNN7EXAMPLE", raw)
+            self.assertNotIn("SECRETVALUE", raw)
+            self.assertNotIn("AWSAccessKeyId", raw)
+            self.assertNotIn("accessToken", raw)
+            self.assertNotIn("user:", raw)
+            report = json.loads(raw)
+            entry = next(e for e in report["new"] if e["id"] == NEW_ID)
+            self.assertEqual(
+                entry["url"],
+                f"https://www.youtube.com/watch?v={NEW_ID}&list=PLtest&keyword=visible123",
+            )
+
+    def test_watch_sanitizes_absolute_path_in_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            media_root, proj = _world(Path(tmp))
+            info_path = media_root / "Corso X" / "2026-01-02 Lesson Two" / f"Lesson [{NEW_ID}].info.json"
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            info["title"] = "Lesson file=/opt/host/secret/path.mp4 leaked"
+            info_path.write_text(json.dumps(info), encoding="utf-8")
+
+            rc = main(["watch", str(proj), "--media-root", str(media_root)])
+
+            self.assertEqual(rc, 0)
+            manifest = json.loads((proj / "manifests" / "playlist.json").read_text(encoding="utf-8"))
+            entry = next(v for v in manifest["videos"] if v["id"] == NEW_ID)
+            self.assertNotIn("/opt/host/secret", entry["title"])
+            self.assertEqual(entry["title"], "Lesson file=path.mp4 leaked")
+
     def test_watch_rejects_non_slug_project(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             media_root, _proj = _world(Path(tmp))
