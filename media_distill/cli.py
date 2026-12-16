@@ -18,6 +18,8 @@ from .subtitles import parse_subtitles
 from .rights_gate import validate_gate
 from .timed_transcript import parse_timed_transcript, transcript_timed_hash
 from .citations import build_citation
+from .speech_coverage import Segment as SpeechSegment
+from .speech_coverage import SpeechCoverageError, audit_media
 from .transcript import render_transcript
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -61,6 +63,54 @@ def _submitted_url(value: str) -> str:
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
         if k.lower() in _IDENTITY_QUERY_PARAMS and re.fullmatch(r"[\w\-]+", v)
+    ]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+
+
+_CREDENTIAL_QUERY_FRAGMENTS = (
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "accesskey",
+    "auth",
+    "cookie",
+    "session",
+    "signature",
+    "sig",
+    "credential",
+    "privatekey",
+)
+
+
+def _is_credential_query_param(key: str) -> bool:
+    # Normalized key (lowercase, non-alnum stripped): accessToken,
+    # AWSAccessKeyId and api-key all collapse to a checked fragment.
+    # An exact normalized "key" is also a credential key (e.g. a bare
+    # ?key=... API key); substring matching would wrongly scrub
+    # unrelated parameters such as "keyword".
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    return normalized == "key" or any(
+        fragment in normalized for fragment in _CREDENTIAL_QUERY_FRAGMENTS
+    )
+
+
+def _scrub_url(value: object) -> str | None:
+    # Scrub a URL for emit/copy sites: _scope_url drops userinfo and the
+    # fragment, and credential-shaped query parameters (token, secret,
+    # api_key, ...) are removed so embedded credentials never reach
+    # manifests or CLI output. Non-string/empty/unparseable input -> None.
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parts = urlsplit(_scope_url(value))
+    except ValueError:
+        return None
+    kept = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not _is_credential_query_param(k)
     ]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
 
@@ -176,6 +226,40 @@ def _distill_one(proj: Path, video_id: str, subtitle: Path, lang: str) -> tuple[
     return "done", len(transcript["segments"])
 
 
+def _speech_segments(data: object) -> list[SpeechSegment]:
+    # Accept a transcript array or {"segments": [...]} (transcript.py shape).
+    # Canonical timestamps are integer *_ms; legacy start/end seconds work too.
+    if isinstance(data, list):
+        raw_segments = data
+    elif isinstance(data, dict) and isinstance(data.get("segments"), list):
+        raw_segments = data["segments"]
+    else:
+        raise ValueError("transcript must be a JSON array or an object with a segments array")
+    segments: list[SpeechSegment] = []
+    for index, raw in enumerate(raw_segments):
+        if not isinstance(raw, dict):
+            raise ValueError(f"segments[{index}] must be a JSON object")
+        text = raw.get("text")
+        if not isinstance(text, str):
+            raise ValueError(f"segments[{index}].text must be a string")
+        bounds: list[int] = []
+        for ms_field, s_field in (("start_ms", "start"), ("end_ms", "end")):
+            if ms_field in raw:
+                value = raw[ms_field]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError(f"segments[{index}].{ms_field} must be an integer")
+                bounds.append(value)
+            elif s_field in raw:
+                value = raw[s_field]
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"segments[{index}].{s_field} must be a number")
+                bounds.append(int(round(float(value) * 1000)))
+            else:
+                raise ValueError(f"segments[{index}].{ms_field} is required")
+        segments.append(SpeechSegment(bounds[0], bounds[1], text))
+    return segments
+
+
 def _error_label(error: BaseException) -> str:
     # Records persisted to manifests must not embed full host paths: keep
     # only the exception type and the file basename.
@@ -183,6 +267,21 @@ def _error_label(error: BaseException) -> str:
         detail = error.strerror or "I/O error"
         return f"{type(error).__name__}: {Path(error.filename).name}: {detail}"
     return str(error)
+
+
+_ABS_PATH_TOKEN_RE = re.compile(r"(?<![\w/])/(?!/)(?:[^\s\"']+/)*[^\s\"']*")
+
+
+def _sanitize_path_tokens(text: str) -> str:
+    # A tool --version line or a downloaded info.json title can embed a
+    # full host path, standalone or after "="/":" (e.g.
+    # --prefix=/opt/host/build, file=/opt/host/secret/path.mp4); replace
+    # each absolute-path-like token with its basename. The lookbehind
+    # leaves dates/words (2026/01/02) and URLs (https://...) untouched.
+    def _basename(match: re.Match[str]) -> str:
+        return Path(match.group(0)).name or match.group(0)
+
+    return _ABS_PATH_TOKEN_RE.sub(_basename, text)
 
 
 def _srt_lang(path: Path) -> str:
@@ -221,10 +320,11 @@ def _discover_downloads(media_root: Path, known_ids: set[str]) -> tuple[list[dic
             mp4s = [p for p in files if p.suffix.lower() == ".mp4" and f"[{video_id}]" in p.name]
             srts = [p for p in files if p.suffix.lower() == ".srt" and f"[{video_id}]" in p.name]
             title = info.get("title")
+            raw_title = title if isinstance(title, str) and title.strip() else lesson.name
             entry: dict = {
                 "id": video_id,
-                "title": title if isinstance(title, str) and title.strip() else lesson.name,
-                "url": info.get("webpage_url")
+                "title": _sanitize_path_tokens(raw_title),
+                "url": _scrub_url(info.get("webpage_url"))
                 or f"https://www.youtube.com/watch?v={video_id}",
             }
             if mp4s and srts:
@@ -274,7 +374,7 @@ def _watch_project(args: argparse.Namespace) -> int:
     for entry in new:
         _import_download(proj, entry)
         manifest["videos"].append(
-            {"id": entry["id"], "title": entry["title"], "url": entry["url"]}
+            {"id": entry["id"], "title": entry["title"], "url": _scrub_url(entry.get("url"))}
         )
         _emit(f"watch: {entry['id']} imported")
     _write_manifest(manifest, manifest_path)
@@ -422,6 +522,10 @@ def main(argv: list[str] | None = None) -> int:
     discover_parser.add_argument("media_root", type=Path)
     index_parser = subparsers.add_parser("index", help="generate portable second-brain indexes into a course repo")
     index_parser.add_argument("repo", type=Path)
+    audit_parser = subparsers.add_parser("audit-speech", help="audit transcript speech coverage for a media file (JSON report)")
+    audit_parser.add_argument("media", type=Path)
+    audit_parser.add_argument("--transcript", required=True, type=Path, help="transcript JSON with segments (start_ms/end_ms/text)")
+    audit_parser.add_argument("--output", type=Path, default=None, help="also write the JSON report to this file")
 
     args = parser.parse_args(argv)
     try:
@@ -558,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "discover":
             new, pending = _discover_downloads(args.media_root, set())
             def _clean(entry: dict) -> dict:
-                return {"id": entry.get("id"), "title": entry.get("title"), "url": entry.get("url"),
+                return {"id": entry.get("id"), "title": entry.get("title"), "url": _scrub_url(entry.get("url")),
                         "mp4_name": Path(entry["mp4"]).name if entry.get("mp4") else None,
                         "srt_name": Path(entry["srt"]).name if entry.get("srt") else None}
             _emit(json.dumps({"new": [_clean(e) for e in new], "pending": [_clean(e) for e in pending]}, sort_keys=True))
@@ -575,6 +679,15 @@ def main(argv: list[str] | None = None) -> int:
 
             return _course_sync_main(args.sync_args or [])
 
+        if args.command == "audit-speech":
+            segments = _speech_segments(_read_json(args.transcript))
+            report = audit_media(str(args.media), segments).to_dict()
+            report["media"] = args.media.name
+            if args.output is not None:
+                _write_manifest(report, args.output)
+            _emit(json.dumps(report, sort_keys=True, ensure_ascii=False))
+            return 0
+
         if args.command == "doctor":
             import subprocess
 
@@ -585,10 +698,12 @@ def main(argv: list[str] | None = None) -> int:
                     try:
                         proc = subprocess.run([found, *version_args], capture_output=True, text=True, timeout=15, check=False)
                         lines = ((proc.stdout or "") + (proc.stderr or "")).splitlines()
-                        version = lines[0] if lines else None
+                        version = _sanitize_path_tokens(lines[0]) if lines else None
                     except (OSError, subprocess.TimeoutExpired):
                         version = None
-                return {"path": found, "version": version}
+                # Emit only the executable basename (None when absent): a
+                # full shutil.which path leaks the host filesystem layout.
+                return {"path": Path(found).name if found else None, "version": version}
 
             report = {
                 "ffmpeg": _tool("ffmpeg", ["-version"]),
@@ -612,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(render_transcript(data), encoding="utf-8")
         _emit(f"rendered: {args.output}")
         return 0
-    except (ASRError, OSError, ValueError, PinchflatError) as error:
+    except (ASRError, OSError, ValueError, PinchflatError, SpeechCoverageError) as error:
         _emit(f"error: {error}", err=True)
         return 1
 
