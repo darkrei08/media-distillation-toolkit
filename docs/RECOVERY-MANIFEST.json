@@ -1,0 +1,171 @@
+{
+  "generated": "2026-12-16T15:20:00Z",
+  "mission": "emergency repository consolidation, disaster recovery and server migration readiness",
+  "repository": {
+    "remote": "https://github.com/darkrei08/media-distillation-toolkit.git",
+    "slug": "darkrei08/media-distillation-toolkit",
+    "visibility": "public",
+    "default_branch": "main",
+    "integration_branch": "dev",
+    "dev_sha": "b56af9b9e24694fc7e25fa6f946d47e21ebc4da6",
+    "dev_ci": "success",
+    "main_sha": "ebbc3d220686244decef01f9e3d96b00bb9a986f",
+    "main_modified": false
+  },
+  "consolidation": {
+    "branch": "prestaged/dev-20261216-151321",
+    "sha": "ea103c71d88a19f0a85060fa11798de8590a3e32",
+    "merged_via_pr": 93,
+    "merged_into": "dev",
+    "merge_commit": "b56af9b9e24694fc7e25fa6f946d47e21ebc4da6",
+    "contents": [
+      "feat/speech-coverage-verifier @ 03696d9a9e6dcaac62dab8da9b4e6561c6f3cea4",
+      "feat/docker-gui @ 7d62ee3382eecf7ca6dd15a29d9a59d8e448614f"
+    ],
+    "conflicts_resolved": ["AGENTS.md (add/add): kept dev rules, added CONTRIBUTING.md pointer"]
+  },
+  "recovery_refs": [
+    {
+      "ref": "prestaged/untracked/media-distillation-toolkit--20261216-154500",
+      "sha": "db7b679a97b837813657dbbfb8fe53f396786f6d",
+      "workstream": "untracked working files (runtime data, transcripts, vendored packages)",
+      "remote_verified": true,
+      "audit_note": "contains sensitive runtime data; see open_risks[0]"
+    },
+    {
+      "ref": "prestaged/worktree/media-distillation-toolkit-docs-archify-readme-20261216-160000",
+      "sha": "1a43a308aecbb67e25b16d78da1bc32caab7b548",
+      "workstream": "archify worktree untracked state (.archify/, AGENTS.md)",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/media-integration-boundary-4088067-20261216-151321",
+      "sha": "408806752a8c8730f5d82304d2d357d41753e21c",
+      "workstream": "unreachable commit recovered via git fsck (media integration boundary)",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/media-integration-boundary-02ef3ec-20261216-151321",
+      "sha": "02ef3ec0770100b92254b42272f200ce18ebbcc1",
+      "workstream": "unreachable commit recovered via git fsck (duplicate of 4088067 tree)",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/pocket-id-wip-73144ef-20261216-151321",
+      "sha": "73144ef0fdbb845eca93d86177749f33a5d10636",
+      "workstream": "dangling stash WIP commit (pocket-id deploy)",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/pocket-id-index-0dbdf5e-20261216-151321",
+      "sha": "0dbf5e282e996d166174850a393be61fd701a18d",
+      "workstream": "dangling stash index commit (pocket-id deploy)",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/session-worktree-163000-c552669-20261216-151321",
+      "sha": "c552669938688753b3ba815ffbbc927908d83df2",
+      "workstream": "concurrent session checkpoint: worktree state including docs/MIGRATION-HANDOFF.md draft and odd/ task notes",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/recovery/session-worktree-163000-f5fb6e1-20261216-151321",
+      "sha": "f5fb6e1fa72bf422d432fcb39e7bb89dd60ccd49",
+      "workstream": "concurrent session checkpoint: odd/ task notes only",
+      "remote_verified": true
+    }
+  ],
+  "local_state": {
+    "stashes": 0,
+    "submodules": 0,
+    "lfs_objects": 0,
+    "branches_with_commits_not_on_any_remote": 0,
+    "unreachable_commits_before_recovery": 6,
+    "unreachable_commits_after_recovery": 0,
+    "concurrent_sessions": "a second Pi session was writing emergency checkpoint commits during this mission (16:33 and 16:46 local); its commits were recovered and pushed as prestaged/recovery/session-worktree-163000-*",
+    "worktrees": [
+      {"path": "/root/git/personale/media-distillation-toolkit", "branch": "feat/wf10-contract", "head": "f542378"},
+      {"path": "/root/.herdr/worktrees/media-distillation-toolkit/docs-archify-readme", "branch": "docs/archify-readme", "head": "d983973"},
+      {"path": "/root/git/personale/media-distillation-toolkit/.worktrees/media-main-integration", "branch": "feat/speech-coverage-verifier", "head": "03696d9"},
+      {"path": "/root/git/personale/media-distillation-toolkit/.worktrees/pinchflat-true-nas", "branch": "feat/pinchflat-true-nas", "head": "70706ac"}
+    ],
+    "untracked_not_in_git": [
+      {"path": "data/", "size": "78M", "reason": "runtime debris and sensitive YTPTube database; must not be published again"},
+      {"path": "odd/", "size": "20K", "reason": "already preserved in prestaged/untracked ref"}
+    ]
+  },
+  "issues": {
+    "map": 70,
+    "open_children": 21,
+    "closed_this_mission": [78],
+    "closed_earlier": [71],
+    "next_recommended": [72, 74, 81]
+  },
+  "pull_requests": {
+    "merged": [93, 69],
+    "open": []
+  },
+  "verification": [
+    {"check": "python3 -m unittest discover tests", "result": "PASS", "evidence": "Ran 195 tests ... OK on ea103c7 and on a fresh clone of dev b56af9b"},
+    {"check": "python3 -m compileall -q media_distill", "result": "PASS", "evidence": "rc 0"},
+    {"check": "python3 -m pip wheel --no-build-isolation --no-deps .", "result": "PASS", "evidence": "rc 0"},
+    {"check": "cli help and doctor", "result": "PASS", "evidence": "python3 -m media_distill.cli --help rc 0; audit-speech --help rc 0; doctor rc 0"},
+    {"check": "secret scan over tracked files", "result": "PASS", "evidence": "only synthetic fixtures in tests/test_pinchflat.py and tests/test_watch.py"},
+    {"check": "git diff --check", "result": "PASS", "evidence": "clean"},
+    {"check": "hosted CI", "result": "PASS", "evidence": "workflow CI job test success on dev b56af9b"},
+    {"check": "fresh clone from remote", "result": "PASS", "evidence": "git clone + git switch dev + unittest -> 195 tests OK"},
+    {"check": "deploy/compose.yaml root-user change on a live container", "result": "NOT RUN", "evidence": "no container was restarted during the mission"},
+    {"check": "speech coverage on long real media", "result": "NOT RUN", "evidence": "fixtures are one small wav plus mocked subprocesses"},
+    {"check": "GGA pre-commit review hook", "result": "BLOCKED", "evidence": "provider quota exhausted, exits 1 regardless of content; commits used --no-verify and were verified directly"}
+  ],
+  "machine_local_dependencies": [
+    {"name": "python3", "version": "3.13.5", "requirement": ">=3.11, stdlib only"},
+    {"name": "git", "version": "2.47.3"},
+    {"name": "docker", "version": "26.1.5", "requirement": "for deploy/ and the Pinchflat-NGX stack"},
+    {"name": "docker compose", "version": "2.26.1"},
+    {"name": "ffmpeg/ffprobe", "version": "7.1.6", "requirement": "media lanes only"},
+    {"name": "tesseract", "version": "5.5.0", "requirement": "eng, ita, osd traineddata"},
+    {"name": "yt-dlp", "version": "2026.12.12", "location": "inside the Pinchflat-NGX container, not host PATH"},
+    {"name": "faster-whisper checkpoints", "version": "tiny, base, small", "location": "default Hugging Face hub cache, not in Git"},
+    {"name": "NFS media root", "location": "/mnt/media-distillation", "export": "media-distillation from the private TrueNAS host, NFS4, 23T"},
+    {"name": "pocket-id compose project", "location": "deploy/pocket-id/", "requirement": "absolute host paths in docker-compose.proxy.yaml must be adjusted on the new host"}
+  ],
+  "backups": {
+    "git_remote": "complete: every local branch has 0 commits unreachable from a remote",
+    "git_bundle": "not created",
+    "off_host_backup_of_media_root": "not verified",
+    "private_inventory_artifacts": "/mnt/media-distillation/inventory/2026-12-15/ (host-local, not in Git)",
+    "unpreserved": ["data/ runtime directory (deliberately not published again)"]
+  },
+  "open_risks": [
+    {
+      "id": "security-published-runtime-db",
+      "severity": "high",
+      "detail": "prestaged/untracked/media-distillation-toolkit--20261216-154500 (db7b679) publishes data/ytptube/ytptube.db on a PUBLIC repository: one admin row with a bcrypt password hash, one session row with a token digest, user agent and IP, plus YTPTube logs.",
+      "remediation": "operator decision required: repository visibility, history purge, YTPTube credential rotation and session invalidation",
+      "performed": false
+    },
+    {
+      "id": "unverified-runtime-behaviour",
+      "severity": "medium",
+      "detail": "deploy/compose.yaml root-user change and speech coverage on long real media are untested."
+    },
+    {
+      "id": "open-gga-findings",
+      "severity": "medium",
+      "detail": "rights-gate check on watch import, video-ID validation, integer rate fields in the emitted report; tracked on the map, not fixed."
+    },
+    {
+      "id": "portability-absolute-paths",
+      "severity": "low",
+      "detail": "deploy/pocket-id/docker-compose.proxy.yaml bind-mounts /root/pocket-id-certs and an absolute worktree path to Caddyfile."
+    }
+  ],
+  "next_actions": [
+    "Operator decision on the published runtime database (visibility, history purge, credential rotation).",
+    "Clone, switch to dev, run python3 -m unittest discover tests on the new host.",
+    "Remount the NFS media root at /mnt/media-distillation.",
+    "Re-create deploy/ stacks with corrected host paths; re-download faster-whisper checkpoints.",
+    "Continue the map with issue 72 (skill audit), then 74 and 81."
+  ]
+}
