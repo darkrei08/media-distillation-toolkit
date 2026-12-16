@@ -122,4 +122,41 @@ class DoctorTests(unittest.TestCase):
         for tool in ("ffmpeg", "ffprobe", "tesseract", "yt-dlp"):
             self.assertIn(tool, report)
             self.assertIn("path", report[tool])
+            found_path = report[tool]["path"]
+            if found_path is not None:
+                self.assertFalse(Path(found_path).is_absolute())
+                self.assertEqual(Path(found_path).name, found_path)
         self.assertIn(rc, (0, 1))
+
+    def test_doctor_sanitizes_absolute_paths_in_version(self) -> None:
+        import io
+        import json as _json
+        from contextlib import redirect_stdout
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from media_distill.cli import main
+
+        def fake_which(name: str) -> str:
+            return f"/opt/media/host/bin/{name}"
+
+        def fake_run(argv: list[str], **_kwargs: object) -> SimpleNamespace:
+            tool = Path(argv[0]).name
+            if tool == "ffmpeg":
+                first_line = "/opt/media/host/bin/ffmpeg"
+            else:
+                first_line = f"{tool} from /opt/media/host/build/{tool}-data --prefix=/opt/host/build 7.1"
+            return SimpleNamespace(stdout=f"{first_line}\nsecond line\n", stderr="")
+
+        out = io.StringIO()
+        with patch("shutil.which", fake_which), patch("subprocess.run", fake_run):
+            with redirect_stdout(out):
+                rc = main(["doctor"])
+
+        raw = out.getvalue()
+        self.assertNotIn("/opt/media/host", raw)
+        self.assertNotIn("/opt/host", raw)
+        self.assertEqual(rc, 0)
+        report = _json.loads(raw.strip())
+        self.assertEqual(report["ffmpeg"]["version"], "ffmpeg")
+        self.assertEqual(report["ffprobe"]["version"], "ffprobe from ffprobe-data --prefix=build 7.1")
