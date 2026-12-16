@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "282ccfe0-f9ca-4e16-885a-583f220f64ec",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/root/.herdr/worktrees/media-distillation-toolkit/docs-archify-readme/.archify/architecture-media-distillation-toolkit-20261210-234239/candidate.json",
+  "output": "/root/.herdr/worktrees/media-distillation-toolkit/docs-archify-readme/.archify/architecture-media-distillation-toolkit-20261210-234239/media-distillation-toolkit.html",
+  "specification": {
+    "sha256": "da4b8661c33a3218c244f13fe99ac988c2a1de2336ba7a4208b1191c924401a5",
+    "bytes": 4433
+  },
+  "artifact": {
+    "sha256": "d61ea7b2dc1732c8715973abb2216ec9eecabdc2e6db68fce5574533fc615c46",
+    "bytes": 953269
+  }
+}

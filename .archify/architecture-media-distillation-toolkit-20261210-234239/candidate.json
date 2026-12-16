@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Media Distillation Toolkit",
+    "locale": "en",
+    "output": ".archify/architecture-media-distillation-toolkit-20261210-234239/media-distillation-toolkit.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/darkrei08/media-distillation-toolkit.git",
+      "provider": "github",
+      "revision": "c367992a1f7b7fa14a4ca02bd98de1b50596b175"
+    }
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "Operator",
+      "sublabel": "shell or PowerShell",
+      "icon": "person",
+      "sources": [{ "path": "README.md", "line": 13, "end_line": 18 }]
+    },
+    {
+      "id": "entry",
+      "type": "backend",
+      "label": "CLI entrypoint",
+      "sublabel": "python -m media_distill | micio-distill",
+      "sources": [
+        { "path": "media_distill/__main__.py", "line": 1, "end_line": 3 },
+        { "path": "pyproject.toml", "line": 15, "end_line": 16 }
+      ]
+    },
+    {
+      "id": "parser",
+      "type": "backend",
+      "label": "Argument parser",
+      "sublabel": "validate | render",
+      "tag": "argparse",
+      "sources": [{ "path": "media_distill/cli.py", "line": 19, "end_line": 47 }]
+    },
+    {
+      "id": "loader",
+      "type": "backend",
+      "label": "JSON loader",
+      "sublabel": "_read_json()",
+      "sources": [{ "path": "media_distill/cli.py", "line": 12, "end_line": 16 }]
+    },
+    {
+      "id": "validator",
+      "type": "security",
+      "label": "Manifest validator",
+      "sublabel": "validate_manifest()",
+      "tag": "unique ids, HTTP(S) urls",
+      "sources": [{ "path": "media_distill/manifest.py", "line": 14, "end_line": 49 }]
+    },
+    {
+      "id": "renderer",
+      "type": "backend",
+      "label": "Transcript renderer",
+      "sublabel": "render_transcript()",
+      "tag": "deterministic Markdown",
+      "sources": [
+        { "path": "media_distill/transcript.py", "line": 6, "end_line": 11 },
+        { "path": "media_distill/transcript.py", "line": 14, "end_line": 36 }
+      ]
+    },
+    {
+      "id": "in_json",
+      "type": "database",
+      "label": "JSON inputs",
+      "sublabel": "manifest / transcript",
+      "sources": [
+        { "path": "README.md", "line": 79, "end_line": 81 },
+        { "path": "examples/playlist-manifest.json", "line": 1, "end_line": 15 },
+        { "path": "examples/transcript.json", "line": 1, "end_line": 16 }
+      ]
+    },
+    {
+      "id": "out_md",
+      "type": "database",
+      "label": "Markdown output",
+      "sublabel": "--output <path>",
+      "sources": [{ "path": "media_distill/cli.py", "line": 42, "end_line": 43 }]
+    }
+  ],
+  "connections": [
+    { "id": "run-command", "from": "operator", "to": "entry", "label": "validate | render", "variant": "emphasis" },
+    { "id": "entry-argv", "from": "entry", "to": "parser", "label": "argv" },
+    { "id": "parser-read", "from": "parser", "to": "loader", "label": "parse args" },
+    { "id": "loader-reads-file", "from": "loader", "to": "in_json", "label": "read JSON" },
+    { "id": "loader-manifest", "from": "loader", "to": "validator", "label": "manifest object" },
+    { "id": "loader-transcript", "from": "loader", "to": "renderer", "label": "transcript segments" },
+    { "id": "validator-report", "from": "validator", "to": "parser", "label": "errors list", "variant": "dashed" },
+    { "id": "renderer-markdown", "from": "renderer", "to": "out_md", "label": "write Markdown" },
+    { "id": "parser-stdout", "from": "parser", "to": "operator", "label": "valid | invalid, exit code", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two commands, no install",
+      "items": [
+        "validate re-checks the manifest and returns exit 1 on the first failing report",
+        "render writes Markdown from transcript JSON; nothing is downloaded"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Standard library only",
+      "items": [
+        "No third-party runtime dependency; Python 3.11+",
+        "Output contains only fields present in the input"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Deliberately out of scope",
+      "items": [
+        "No media download, ASR or provider calls in this package",
+        "The staged pipeline in README.md:85 is intent, not code"
+      ]
+    }
+  ]
+}
