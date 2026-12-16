@@ -12,8 +12,10 @@ Machine-readable companion: [`RECOVERY-MANIFEST.json`](RECOVERY-MANIFEST.json).
 - Remote: `https://github.com/darkrei08/media-distillation-toolkit.git` (GitHub `darkrei08/media-distillation-toolkit`).
 - Visibility: **public**. See [Open risks](#open-risks) before pushing anything else.
 - Default branch: `main`. Integration branch: `dev`. `main`/`master` were not modified by this mission.
-- Integration baseline after this mission: `dev` = `b56af9b9e24694fc7e25fa6f946d47e21ebc4da6`.
+- Integration baseline after the consolidation merge: `dev` = `b56af9b9e24694fc7e25fa6f946d47e21ebc4da6`.
   The CI workflow `CI` / job `test` completed with `success` on that commit.
+  These handoff docs landed afterwards as merge `1ca957aa936d4f523b9fbb1bdd8f9a2b2ab4174c`;
+  any later `dev` commit is newer than this document (check `git log`).
 
 ## What was preserved in this mission
 

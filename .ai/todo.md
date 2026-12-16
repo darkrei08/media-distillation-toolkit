@@ -47,3 +47,14 @@ Full map: issue #33.
 - [x] Visual/OCR hardening (streaming hash, atomic writes, bounds, exact raw OCR) + hybrid dedup (sha256 + ahash + OCR fingerprint)
 - [x] Human-edited preservation (<!-- human-edited --> marker) for notes and glossary
 - [ ] Merge authorization/gates: independent review + CI on exact HEADs, then conditional merge to dev (no main promotion, no rename)
+
+
+## Emergency consolidation (2026-12-16)
+
+- [x] Preserve all local branches, worktrees and unreachable commits on origin (recovery refs `prestaged/recovery/*-20261216-151321`)
+- [x] Integrate verified work into `dev` via PR #93: speech-coverage audit hardening + `audit-speech` CLI (#69/#78), contribution policy and YTPTube-root deploy fix
+- [x] Handoff docs: `docs/MIGRATION-HANDOFF.md`, `docs/RECOVERY-MANIFEST.json`
+- [x] Fresh clone of `origin/dev` reproduces the suite: `Ran 195 tests ... OK`
+- [ ] Operator decision: emergency ref `prestaged/untracked/...--20261216-154500` published `data/ytptube/ytptube.db` on a public repo (visibility, history purge, credential rotation)
+- [ ] Adjust host-absolute paths in `deploy/pocket-id/docker-compose.proxy.yaml` on the new server
+- [ ] Follow-ups kept open on the map: rights-gate check on `watch` import, video-ID validation, integer rate fields in the emitted report
