@@ -39,6 +39,18 @@
       "remote_verified": true
     },
     {
+      "ref": "prestaged/worktree/-root-.herdr-worktrees-media-distillation-toolkit-docs-archify-readme-20261216-163000",
+      "sha": "14e8667",
+      "workstream": "archify worktree snapshot written by the concurrent session",
+      "remote_verified": true
+    },
+    {
+      "ref": "prestaged/worktree/-root-git-personale-media-distillation-toolkit-20261216-165500",
+      "sha": "1fb9647",
+      "workstream": "main-checkout snapshot written by the concurrent session (handoff draft + odd/ notes)",
+      "remote_verified": true
+    },
+    {
       "ref": "prestaged/recovery/media-integration-boundary-4088067-20261216-151321",
       "sha": "408806752a8c8730f5d82304d2d357d41753e21c",
       "workstream": "unreachable commit recovered via git fsck (media integration boundary)",

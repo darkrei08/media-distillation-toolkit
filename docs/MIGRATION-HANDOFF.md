@@ -27,6 +27,8 @@ Machine-readable companion: [`RECOVERY-MANIFEST.json`](RECOVERY-MANIFEST.json).
 | `feat/docker-gui` | `7d62ee3382eecf7ca6dd15a29d9a59d8e448614f` | pushed, merged into `dev` via #93 |
 | `prestaged/untracked/media-distillation-toolkit--20261216-154500` | `db7b679a97b837813657dbbfb8fe53f396786f6d` | pushed; runtime artifacts, see open risks |
 | `prestaged/worktree/media-distillation-toolkit-docs-archify-readme-20261216-160000` | `1a43a308aecbb67e25b16d78da1bc32caab7b548` | pushed; archify worktree state |
+| `prestaged/worktree/-root-.herdr-worktrees-media-distillation-toolkit-docs-archify-readme-20261216-163000` | `14e8667` | pushed by the concurrent session; archify worktree snapshot |
+| `prestaged/worktree/-root-git-personale-media-distillation-toolkit-20261216-165500` | `1fb9647` | pushed by the concurrent session; main-checkout snapshot (includes the handoff draft) |
 | `prestaged/recovery/media-integration-boundary-4088067-20261216-151321` | `408806752a8c8730f5d82304d2d357d41753e21c` | pushed; unreachable commit recovered from fsck |
 | `prestaged/recovery/media-integration-boundary-02ef3ec-20261216-151321` | `02ef3ec0770100b92254b42272f200ce18ebbcc1` | pushed; unreachable commit recovered from fsck |
 | `prestaged/recovery/pocket-id-wip-73144ef-20261216-151321` | `73144ef0fdbb845eca93d86177749f33a5d10636` | pushed; dangling stash WIP commit |
