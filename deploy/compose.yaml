@@ -3,6 +3,9 @@ services:
     # Pinchflat-NGX release 2026.11.2, pinned by the multi-platform image index digest.
     image: ghcr.io/thebadfella/pinchflat-ngx:2026.11.2@sha256:21ddc10736bd96408f3b64d864faea29dbaf3e8a71e43478c8afdd57292e67df
     restart: unless-stopped
+    # The data directories are owned by root, and the image user 1000 cannot write them;
+    # the entrypoint refuses to start on that. This is how the container already ran.
+    user: "0:0"
     ports:
       # Loopback only: expose the authenticated UI/API to this host, not the LAN.
       - "127.0.0.1:${PINCHFLAT_PORT:-8945}:8945"

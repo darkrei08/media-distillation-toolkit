@@ -2,6 +2,9 @@
 
 > Entry point for any AI coding agent working in this repository.
 
+The contribution policy, validation gate and pull request expectations live in
+[CONTRIBUTING.md](CONTRIBUTING.md). Read it before changing anything here.
+
 ## Code review rules (GGA)
 
 - Python 3.11+ standard library only; `pyproject.toml` dependencies stay empty
@@ -21,6 +24,7 @@
   from the repository root; synthetic fixtures only, no network in tests.
 - Keep the toolkit's existing module APIs stable; add new modules for new
   contract surfaces instead of rewriting working lanes in place.
+- Do not commit media artifacts, model weights or downloaded samples.
 
 ## Repository memory
 
