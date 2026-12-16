@@ -1,0 +1,8 @@
+# Feature task mirror
+
+Canonical task document: `odd/tasks/pinchflat-true-nas-local-asr.md`
+
+- T1, S1-S3, deployment and acquisition contract, commit 70706ac
+- T2, S2, configurable TrueNAS-mounted media root and filesystem reconciliation, commit 70706ac
+- T3, S4, local-first ASR boundary, commit 70706ac
+- T4, S1-S4, tests, docs, and verification, commit 70706ac
